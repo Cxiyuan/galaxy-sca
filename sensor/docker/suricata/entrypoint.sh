@@ -10,6 +10,10 @@
 # 中文分类子目录等元数据；这些文件不直接加载。覆盖 SURICATA_RULES_DIR 时，
 # legacy 启动模式会通过 --set 同步 default-rule-path 和 classification-file。
 #
+# 旁路 IDS 约束：Suricata 通过 AF_PACKET 被动抓包，不具备阻断/拒绝能力。
+# 启动前会拒绝包含 pass/drop/reject 动作的规则文件；规则镜像和构建阶段也会
+# 做同样的校验。
+#
 # 启动命令有两种模式：
 #
 # 1. 采集器模式（默认）：SURICATA_RUN_SCRIPT 非空（镜像默认
@@ -61,6 +65,17 @@ if [ -n "$missing_files" ]; then
     printf 'ERROR: Suricata rules volume is not ready; missing:%s\n' "$missing_files" >&2
     printf 'ERROR: this image does not bundle detection rules. Sync the rules image into the shared rules volume before starting the sensor.\n' >&2
     printf 'ERROR: rules volume: %s\n' "$SURICATA_RULES_DIR" >&2
+    exit 1
+fi
+
+# Suricata 以 AF_PACKET 旁路模式抓包，不能阻断或拒绝流量。规则镜像和构建阶段
+# 已剔除 pass/drop/reject 动作，这里再校验实际挂载的规则卷，避免其他来源的
+# 规则让运维误以为旁路部署具备阻断能力。
+if grep -Eq '^[[:space:]]*(pass|drop|reject|rejectsrc|rejectdst|rejectboth)[[:space:]]' \
+    "$RULES_FILE"; then
+    printf 'ERROR: rules file contains a pass/drop/reject action: %s\n' "$RULES_FILE" >&2
+    printf 'ERROR: this sensor runs as a passive AF_PACKET IDS and cannot block or reject traffic.\n' >&2
+    printf 'ERROR: use an alert-only rules payload produced by the Galaxy SCA rules image.\n' >&2
     exit 1
 fi
 

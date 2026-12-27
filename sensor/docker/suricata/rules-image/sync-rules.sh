@@ -20,6 +20,15 @@ fail() {
 [ -s "$SOURCE_DIR/RULESET_VERSION" ] || fail "source RULESET_VERSION not found or empty"
 [ -s "$SOURCE_DIR/suricata.rules" ] || fail "source suricata.rules not found or empty"
 [ -s "$SOURCE_DIR/classification.config" ] || fail "source classification.config not found or empty"
+[ -s "$SOURCE_DIR/CVE-INDEX.json" ] || fail "source CVE-INDEX.json not found or empty"
+[ -s "$SOURCE_DIR/CVE-INDEX.md" ] || fail "source CVE-INDEX.md not found or empty"
+
+# Suricata runs as a passive AF_PACKET IDS and cannot enforce pass/drop/reject.
+# Refuse to publish a payload that contains a blocking rule action.
+if grep -Eq '^[[:space:]]*(pass|drop|reject|rejectsrc|rejectdst|rejectboth)[[:space:]]' \
+    "$SOURCE_DIR/suricata.rules"; then
+    fail "suricata.rules contains blocking rule actions; this is an alert-only passive IDS payload"
+fi
 
 # Make relative targets absolute first so option-like names cannot be mistaken
 # for mkdir flags and so all later paths are anchored.

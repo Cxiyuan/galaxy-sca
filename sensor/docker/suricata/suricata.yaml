@@ -109,6 +109,11 @@ outputs:
       # 不新增 EVE 事件类型。
       pcap-file: false
       community-id: false
+      # Community ID v1 种子：合法范围 0..65535，默认 0，必须与 Zeek 侧
+      # 使用同一值。采集器通过
+      # --set outputs.0.eve-log.community-id-seed=N 覆盖；填入非法值时
+      # Suricata 启动失败（invalid community-id-seed）。
+      community-id-seed: 0
 
       # 不做 X-Forwarded-For 地址改写。
       xff:
@@ -189,6 +194,10 @@ logging:
 # entry: Suricata resolves a command-line AF_PACKET interface by name and then
 # falls back to the "default" entry, so a pinned interface here would make the
 # af-packet.0.* overrides silently stop applying to another monitor interface.
+#
+# This deployment is a passive AF_PACKET IDS. copy-mode/copy-iface are
+# intentionally absent, so Suricata only observes traffic and cannot drop or
+# reject packets. The rules payload contains alert actions only.
 af-packet:
   - interface: default
     # Number of receive threads. The collector sets the exact worker count with

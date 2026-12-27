@@ -1,0 +1,10 @@
+# ET Open threat detection rules - 12-协议与服务攻击
+# Source: emerging-snmp.rules
+# ET Open version: 11363
+# Included active alert rules: 3
+# Passive IDS payload: only alert rules; pass/drop/reject actions are excluded.
+# Disabled rules and rules with informational severity are excluded.
+# Rule text is unmodified from the ET Open source distribution.
+alert udp $EXTERNAL_NET any -> $HOME_NET 161 (msg:"GPL SNMP null community string attempt"; content:"|04 01 00|"; depth:15; offset:5; reference:bugtraq,2112; reference:bugtraq,8974; reference:cve,1999-0517; classtype:misc-attack; sid:2101892; rev:7; metadata:created_at 2010_09_23, cve CVE_1999_0517, signature_severity Major, updated_at 2019_07_26;)
+alert udp any any -> any 161 (msg:"ET SNMP Attempt to retrieve Cisco Config via TFTP (CISCO-CONFIG-COPY)"; content:"|2b 06 01 04 01 09 09 60 01 01 01 01|"; fast_pattern; classtype:policy-violation; sid:2015856; rev:6; metadata:created_at 2012_11_01, confidence Medium, signature_severity Minor, updated_at 2019_10_08;)
+alert udp $EXTERNAL_NET any -> $HOME_NET 161 (msg:"ET SNMP Samsung Printer SNMP Hardcode RW Community String"; content:"s!a@m#n$p%c"; fast_pattern; reference:url,www.l8security.com/post/36715280176/vu-281284-samsung-printer-snmp-backdoor; classtype:attempted-admin; sid:2015959; rev:3; metadata:created_at 2012_11_29, confidence Medium, signature_severity Minor, updated_at 2019_10_08;)

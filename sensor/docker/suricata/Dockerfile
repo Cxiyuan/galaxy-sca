@@ -5,6 +5,9 @@
 #   EVE 只允许输出规则匹配的 alert 事件，flow/netflow/dns/http/tls/anomaly/stats
 #   等网络信息事件在代码层被强制拦截，suricata.yaml 同时只注册 alert 类型。
 # - 主镜像不内置任何 ET 规则内容；规则由独立规则镜像写入共享卷，运行时热加载。
+# - Suricata 以 AF_PACKET 旁路 IDS 模式运行，只输出 alert。构建时不启用
+#   NFQUEUE/内联 IPS 支持，规则载荷也会剔除 pass/drop/reject 动作，确保镜像
+#   本身不具备阻断或拒绝流量的能力。
 #
 # 外部规则契约（规则卷默认 /var/lib/suricata/rules，以 VOLUME 暴露；
 # legacy 模式可用 SURICATA_RULES_DIR 覆盖该路径；采集器模式的规则路径由
@@ -50,8 +53,6 @@ RUN apt-get update \
         liblzma-dev \
         libmagic-dev \
         libmaxminddb-dev \
-        libnetfilter-queue-dev \
-        libnfnetlink-dev \
         libpcap-dev \
         libpcre2-dev \
         libtool \
@@ -84,7 +85,6 @@ RUN cd "suricata-${SURICATA_VERSION}" \
         --disable-python \
         --disable-suricata-update \
         --enable-geoip \
-        --enable-nfqueue \
     && make -j"$(nproc)" \
     && make install DESTDIR=/staging \
     && make install-conf DESTDIR=/staging \
@@ -103,8 +103,6 @@ RUN apt-get update \
         liblzma5 \
         libmagic1 \
         libmaxminddb0 \
-        libnetfilter-queue1 \
-        libnfnetlink0 \
         libpcap0.8 \
         libpcre2-8-0 \
         libyaml-0-2 \

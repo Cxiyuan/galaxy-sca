@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Build the ET Open rule payload used by the independent rules image.
+"""Build the local ET Open rule payload consumed by the rules image.
+
+This is a maintainer tool. It is run locally by ``update_payload.py`` and the
+result is committed under ``sensor/docker/suricata/payload``. The Docker build
+only copies that payload; it must never download, classify or aggregate rules.
 
 Input is an Emerging Threats Open tarball with the public layout
-(``rules/`` at the archive root). The Dockerfile downloads the tarball and
-verifies its MD5 before this script runs. This script still treats every
-archive path as untrusted: only regular files and directories are extracted,
-absolute paths, ``..`` components and backslash paths are rejected.
+(``rules/`` at the archive root). The tarball is treated as untrusted: only
+regular files and directories are extracted, absolute paths, ``..`` components
+and backslash paths are rejected.
 
 Filtering and layout:
-  * Keep only active rules, i.e. lines beginning with ``alert ``.
+  * Keep only active rules with the ``alert`` action. The sensor is a passive
+    AF_PACKET IDS and cannot block or reject traffic, so active ``pass``,
+    ``drop``, ``reject``, ``rejectsrc``, ``rejectdst`` and ``rejectboth`` rules
+    are discarded.
   * Drop active rules whose metadata contains
     ``signature_severity Informational``.
   * Keep Major/Critical/Minor/Unknown and rules without a severity field.
@@ -18,7 +24,8 @@ Filtering and layout:
   * Build a single aggregate ``suricata.rules`` with unique SIDs.
 
 Output files: suricata.rules, classification.config, RULESET_VERSION,
-manifest.json, LICENSE, BSD-License.txt, gpl-2.0.txt and the category folders.
+manifest.json, README.md, CVE-INDEX.json, CVE-INDEX.md, LICENSE,
+BSD-License.txt, gpl-2.0.txt and the category folders.
 """
 
 from __future__ import annotations
@@ -40,6 +47,9 @@ from typing import Iterable, Sequence
 AGGREGATE_NAME = "suricata.rules"
 VERSION_NAME = "RULESET_VERSION"
 MANIFEST_NAME = "manifest.json"
+README_NAME = "README.md"
+CVE_INDEX_NAME = "CVE-INDEX.json"
+CVE_INDEX_MD_NAME = "CVE-INDEX.md"
 REQUIRED_ASSETS = (
     "classification.config",
     "LICENSE",
@@ -143,6 +153,30 @@ CONFIGURED_EXCLUDED_FILES: tuple[str, ...] = (
 INFO_RE = re.compile(rb"signature_severity\s+Informational\b", re.IGNORECASE)
 SID_RE = re.compile(rb"\bsid\s*:\s*(\d+)\s*;")
 VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]*$")
+MD5_RE = re.compile(r"^[0-9a-f]{32}$")
+# Suricata actions that require inline/IPS capability. The sensor captures
+# traffic passively through AF_PACKET, so these rules can never take effect.
+NON_ALERT_ACTION_RE = re.compile(
+    rb"^(?:pass|drop|reject|rejectsrc|rejectdst|rejectboth)[ \t]+",
+    re.IGNORECASE,
+)
+EXCLUDED_RULE_ACTIONS = (
+    "pass",
+    "drop",
+    "reject",
+    "rejectsrc",
+    "rejectdst",
+    "rejectboth",
+)
+CVE_REFERENCE_RE = re.compile(
+    rb"reference\s*:\s*cve\s*,\s*((?:CVE[-_])?\d{4}[-_]\d{4,})",
+    re.IGNORECASE,
+)
+CVE_METADATA_RE = re.compile(
+    rb"\bcve[\s=]+((?:CVE[-_])?\d{4}[-_]\d{4,})\b",
+    re.IGNORECASE,
+)
+CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$")
 
 DEFAULT_SOURCE_URL = (
     "https://rules.emergingthreats.net/open/suricata/emerging.rules.tar.gz"
@@ -159,6 +193,7 @@ class SourceFileResult:
     rules: list[bytes] = field(default_factory=list)
     active_alert_rules: int = 0
     informational_removed: int = 0
+    non_alert_rules_removed: int = 0
     duplicate_sids_removed: int = 0
     missing_sid_rules: int = 0
     unexpected_lines: int = 0
@@ -180,7 +215,7 @@ class CategoryResult:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Filter ET Open rules and build the sensor rules image payload.",
+        description="Build the local ET Open payload committed for the rules image.",
     )
     parser.add_argument(
         "--tarball",
@@ -192,7 +227,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--output",
         required=True,
         type=Path,
-        help="empty output directory (e.g. /opt/suricata-rules)",
+        help="empty output directory (normally sensor/docker/suricata/payload)",
     )
     version_group = parser.add_mutually_exclusive_group(required=True)
     version_group.add_argument(
@@ -208,6 +243,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--source-url",
         default=DEFAULT_SOURCE_URL,
         help="ET Open tarball URL recorded in manifest.json",
+    )
+    parser.add_argument(
+        "--source-md5",
+        default="",
+        help="verified ET Open tarball MD5 recorded in manifest.json",
     )
     parser.add_argument(
         "--build-date",
@@ -242,6 +282,24 @@ def read_build_date(raw: str) -> str:
     if len(value) > 128 or any(ord(char) < 32 for char in value):
         raise BuildError("invalid --build-date value")
     return value
+
+
+def read_source_md5(raw: str) -> str:
+    value = raw.strip().lower()
+    if value and not MD5_RE.fullmatch(value):
+        raise BuildError("invalid --source-md5 value; expected 32 hex characters")
+    return value
+
+
+def file_md5(path: Path) -> str:
+    digest = hashlib.md5()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as exc:
+        raise BuildError(f"cannot hash tarball {path}: {exc}") from exc
+    return digest.hexdigest()
 
 
 def validate_category_map() -> None:
@@ -381,6 +439,11 @@ def filter_source_file(
         if not body.startswith(b"alert "):
             if body.lstrip(b" \t").startswith(b"#"):
                 continue
+            if NON_ALERT_ACTION_RE.match(body):
+                # Passive AF_PACKET IDS: pass/drop/reject actions cannot be
+                # enforced, so they are deliberately omitted from the payload.
+                result.non_alert_rules_removed += 1
+                continue
             result.unexpected_lines += 1
             continue
 
@@ -424,6 +487,7 @@ def category_file_header(
         f"# Source: {source_name}\n"
         f"# ET Open version: {et_version}\n"
         f"# Included active alert rules: {rule_count}\n"
+        "# Passive IDS payload: only alert rules; pass/drop/reject actions are excluded.\n"
         "# Disabled rules and rules with informational severity are excluded.\n"
         "# Rule text is unmodified from the ET Open source distribution.\n"
     ).encode("utf-8")
@@ -471,6 +535,7 @@ def build_aggregate(
             "# galaxy-sca Suricata ruleset - Emerging Threats Open threat detection rules\n"
             f"# ET Open version: {et_version}\n"
             f"# Included active alert rules: {total}\n"
+            "# Passive IDS payload: only alert rules; pass/drop/reject actions are excluded.\n"
             "# Disabled rules, informational rules, non-threat categories and\n"
             "# duplicate SIDs are excluded. Rule text is unmodified from ET Open.\n"
         ).encode("utf-8")
@@ -491,6 +556,11 @@ def build_aggregate(
     aggregate_sids: list[bytes] = []
     aggregate_rule_count = 0
     for line in aggregate.split(b"\n"):
+        if NON_ALERT_ACTION_RE.match(line):
+            raise BuildError(
+                "aggregate suricata.rules contains a non-alert rule action; "
+                "the sensor is a passive IDS"
+            )
         if not line.startswith(b"alert "):
             continue
         aggregate_rule_count += 1
@@ -505,6 +575,138 @@ def build_aggregate(
         raise BuildError("aggregate suricata.rules contains duplicate SIDs")
 
     return aggregate, total
+
+
+def normalize_cve(raw: bytes) -> str | None:
+    value = raw.decode("ascii", "ignore").upper().replace("_", "-")
+    if not value.startswith("CVE-"):
+        value = f"CVE-{value}"
+    if not CVE_ID_RE.fullmatch(value):
+        return None
+    return value
+
+
+def extract_cve_ids(rule: bytes) -> set[str]:
+    cves: set[str] = set()
+    for pattern in (CVE_REFERENCE_RE, CVE_METADATA_RE):
+        for match in pattern.finditer(rule):
+            cve = normalize_cve(match.group(1))
+            if cve is not None:
+                cves.add(cve)
+    return cves
+
+
+def build_cve_index(
+    category_results: Sequence[CategoryResult],
+) -> tuple[dict[str, dict[str, object]], int, int]:
+    """Map CVE IDs to the SIDs and scenario folders that detect them.
+
+    CVE-tagged rules stay in their scenario folders; the index avoids
+    duplicating rule text just to make CVE coverage searchable.
+    """
+    raw_index: dict[str, dict[str, set[str]]] = {}
+    rules_with_cve = 0
+    cve_rule_relations = 0
+    for category in category_results:
+        for source in category.files:
+            for rule in source.rules:
+                cves = extract_cve_ids(rule)
+                if not cves:
+                    continue
+                sid_match = SID_RE.search(rule)
+                if sid_match is None:
+                    raise BuildError(f"CVE-tagged rule without sid in {source.name}")
+                sid = sid_match.group(1).decode("ascii")
+                rules_with_cve += 1
+                for cve in cves:
+                    entry = raw_index.setdefault(
+                        cve,
+                        {"sids": set(), "categories": set(), "files": set()},
+                    )
+                    entry["sids"].add(sid)
+                    entry["categories"].add(category.name)
+                    entry["files"].add(source.name)
+                    cve_rule_relations += 1
+
+    index: dict[str, dict[str, object]] = {}
+    for cve in sorted(raw_index):
+        entry = raw_index[cve]
+        index[cve] = {
+            "rule_count": len(entry["sids"]),
+            "sids": sorted(entry["sids"], key=int),
+            "categories": sorted(entry["categories"]),
+            "files": sorted(entry["files"]),
+        }
+    return index, rules_with_cve, cve_rule_relations
+
+
+def build_cve_markdown(
+    cve_index: dict[str, dict[str, object]],
+    *,
+    et_version: str,
+    build_timestamp: str,
+    total_rules: int,
+    rules_with_cve: int,
+    cve_rule_relations: int,
+) -> bytes:
+    year_stats: dict[str, dict[str, int]] = {}
+    for cve, entry in cve_index.items():
+        year = cve.split("-")[1]
+        stats = year_stats.setdefault(year, {"cves": 0, "rules": 0})
+        stats["cves"] += 1
+        stats["rules"] += int(entry["rule_count"])
+
+    lines = [
+        "# CVE 漏洞检测规则索引",
+        "",
+        "本索引由本地规则载荷生成，用于检索 ET Open 中带 CVE 引用的检测规则。",
+        "CVE 规则仍保留在原有中文场景目录中，索引不复制规则文本，避免重复加载。",
+        "索引统计 `reference:cve` 和 `metadata` 中的 `cve` 字段；仅出现在 URL",
+        "或消息文本中的 CVE 字符串不纳入索引。",
+        "",
+        f"- ET Open 版本：`{et_version}`",
+        f"- 生成时间：`{build_timestamp}`",
+        f"- 规则总数：{total_rules}",
+        f"- 带 CVE 引用规则数：{rules_with_cve}",
+        f"- 唯一 CVE 数：{len(cve_index)}",
+        f"- CVE-规则关联数：{cve_rule_relations}",
+        "",
+        "## 按年份统计",
+        "",
+        "| 年份 | 唯一 CVE 数 | 关联规则数 |",
+        "| --- | ---: | ---: |",
+    ]
+    for year in sorted(year_stats):
+        stats = year_stats[year]
+        lines.append(
+            f"| {year} | {stats['cves']} | {stats['rules']} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## CVE 明细",
+            "",
+            "完整 SID 列表和源文件映射见 `CVE-INDEX.json`。",
+            "",
+            "| CVE | 关联规则数 | 场景分类 |",
+            "| --- | ---: | --- |",
+        ]
+    )
+    for cve, entry in cve_index.items():
+        categories = "、".join(str(name) for name in entry["categories"])
+        lines.append(f"| {cve} | {entry['rule_count']} | {categories} |")
+    lines.append("")
+    return "\n".join(lines).encode("utf-8")
+
+
+def build_action_summary(aggregate: bytes) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for line in aggregate.split(b"\n"):
+        if not line or line.startswith(b"#"):
+            continue
+        action = line.split(None, 1)[0].decode("ascii", "replace").lower()
+        counts[action] = counts.get(action, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def excluded_category_entries(
@@ -547,6 +749,7 @@ def category_manifest(
                 "rules": len(source.rules),
                 "active_alert_rules": source.active_alert_rules,
                 "informational_removed": source.informational_removed,
+                "non_alert_rules_removed": source.non_alert_rules_removed,
                 "duplicate_sids_removed": source.duplicate_sids_removed,
                 "missing_sid_rules": source.missing_sid_rules,
                 "unexpected_lines": source.unexpected_lines,
@@ -561,10 +764,116 @@ def category_manifest(
     return categories
 
 
+def build_readme(
+    *,
+    et_version: str,
+    build_timestamp: str,
+    ruleset_version: str,
+    source_url: str,
+    source_md5: str,
+    total_rules: int,
+    rules_with_cve: int,
+    unique_cve_count: int,
+    action_summary: dict[str, int],
+    category_results: Sequence[CategoryResult],
+    categories: dict[str, object],
+) -> bytes:
+    source_md5_line = source_md5 or "未记录"
+    action_text = "、".join(
+        f"{action} {count}" for action, count in action_summary.items()
+    )
+    lines = [
+        "# Suricata 规则载荷（本地提供）",
+        "",
+        "本目录由 `sensor/docker/suricata/rules-image/update_payload.py` 下载、",
+        "过滤并分类生成，请勿手工修改。规则镜像构建时只复制本目录，不再联网",
+        "下载、过滤、分类或合成规则。",
+        "",
+        "## 规则来源",
+        "",
+        f"- 来源地址：{source_url}",
+        f"- ET Open 版本：`{et_version}`",
+        f"- 源包 MD5：`{source_md5_line}`",
+        f"- 生成时间：`{build_timestamp}`",
+        f"- 规则集版本：`{ruleset_version}`",
+        f"- 聚合规则数：{total_rules}",
+        f"- 带 CVE 引用规则数：{rules_with_cve}",
+        f"- 唯一 CVE 数：{unique_cve_count}",
+        f"- 规则动作统计：{action_text}",
+        f"- 中文分类数：{len(categories)}",
+        "",
+        "## 运行模式",
+        "",
+        "Suricata 以 AF_PACKET 旁路 IDS 模式运行，不具备阻断或拒绝能力。本载荷",
+        "只保留 `alert` 动作，`pass`、`drop`、`reject`、`rejectsrc`、",
+        "`rejectdst`、`rejectboth` 动作规则以及 `signature_severity Informational`",
+        "规则均已剔除。所有规则动作均为 `alert`，不存在 IPS 阻断动作。",
+        "注意：`drop.rules` 等只是 ET Open 的源文件名，载荷规则动作仍为 `alert`，",
+        "不会执行阻断。",
+        "",
+        "## CVE 漏洞检测",
+        "",
+        "ET Open 的 CVE 规则并未单独拆成一个规则文件，而是分散在漏洞利用、",
+        "Web 应用攻击、恶意软件等场景文件中。本载荷已包含带 CVE 引用的威胁",
+        "检测规则，并提供独立索引便于检索：",
+        "",
+        "- `CVE-INDEX.json`：CVE 到 SID、场景分类和源文件的完整映射。",
+        "- `CVE-INDEX.md`：按年份统计和 CVE 明细表。",
+        "",
+        "索引统计规则中的 `reference:cve` 和 `metadata` 的 `cve` 字段；仅在 URL",
+        "或消息文本中出现 CVE 字符串的规则不纳入索引。`emerging-info`、",
+        "`emerging-policy`、`emerging-deleted`、`emerging-retired`、`emerging-misc`",
+        "等信息类或退役文件中的 CVE 文本不进入威胁载荷。",
+        "",
+        "CVE 规则不会重复复制到索引目录，索引只引用原始聚合规则，避免重复加载。",
+        "",
+        "## 加载文件",
+        "",
+        "- `suricata.rules`：聚合规则，主镜像通过 `rule-files` 加载。",
+        "- `classification.config`：分类配置，主镜像通过 `classification-file` 加载。",
+        "- `RULESET_VERSION`：同步完成标记，热加载监视器据此触发规则重载。",
+        "- `manifest.json`：来源、哈希、规则数量、动作和 CVE 统计。",
+        "- `CVE-INDEX.json` / `CVE-INDEX.md`：CVE 检索索引，不被 Suricata 直接加载。",
+        "- 中文分类目录：按安全威胁场景归档，供审计维护，不被 Suricata 直接加载。",
+        "",
+        "## 更新流程",
+        "",
+        "在仓库根目录执行：",
+        "",
+        "```sh",
+        "python3 sensor/docker/suricata/rules-image/update_payload.py",
+        "```",
+        "",
+        "检查 `git diff` 后提交 `payload/`；规则镜像工作流会随载荷变更自动构建。",
+        "",
+        "## 中文分类",
+        "",
+        "| 分类目录 | 规则数 | 文件数 |",
+        "| --- | ---: | ---: |",
+    ]
+    for category in category_results:
+        if category.rule_count == 0:
+            continue
+        lines.append(
+            f"| {category.name} | {category.rule_count} | "
+            f"{category.written_file_count} |"
+        )
+    lines.append("")
+    return "\n".join(lines).encode("utf-8")
+
+
 def build(args: argparse.Namespace) -> None:
     validate_category_map()
     et_version = read_et_version(args)
     build_timestamp = read_build_date(args.build_date)
+    source_md5 = read_source_md5(args.source_md5)
+    if source_md5:
+        actual_md5 = file_md5(args.tarball)
+        if actual_md5 != source_md5:
+            raise BuildError(
+                "ET Open tarball MD5 does not match --source-md5: "
+                f"expected {source_md5}, got {actual_md5}"
+            )
     output = prepare_output_dir(args.output)
 
     with tempfile.TemporaryDirectory(prefix="et-open-rules-") as temp_dir:
@@ -621,6 +930,14 @@ def build(args: argparse.Namespace) -> None:
 
         aggregate, total_rules = build_aggregate(category_results, et_version)
         aggregate_sha256 = hashlib.sha256(aggregate).hexdigest()
+        action_summary = build_action_summary(aggregate)
+        if action_summary != {"alert": total_rules}:
+            raise BuildError(
+                "payload contains non-alert actions; passive IDS rules must be alert-only"
+            )
+        cve_index, rules_with_cve, cve_rule_relations = build_cve_index(
+            category_results
+        )
         classification_bytes = (rules_dir / "classification.config").read_bytes()
         classification_sha256 = hashlib.sha256(classification_bytes).hexdigest()
         # Include the classification file in the completion marker: the main
@@ -631,6 +948,40 @@ def build(args: argparse.Namespace) -> None:
             f"{classification_sha256[:8]}"
         )
         write_bytes(output / AGGREGATE_NAME, aggregate)
+        cve_index_document = {
+            "schema_version": 1,
+            "et_open_version": et_version,
+            "build_timestamp": build_timestamp,
+            "ruleset_version": ruleset_version,
+            "rules_total": total_rules,
+            "rules_with_cve": rules_with_cve,
+            "unique_cve_count": len(cve_index),
+            "cve_rule_relations": cve_rule_relations,
+            "cves": cve_index,
+        }
+        write_bytes(
+            output / CVE_INDEX_NAME,
+            (
+                json.dumps(
+                    cve_index_document,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n"
+            ).encode("utf-8"),
+        )
+        write_bytes(
+            output / CVE_INDEX_MD_NAME,
+            build_cve_markdown(
+                cve_index,
+                et_version=et_version,
+                build_timestamp=build_timestamp,
+                total_rules=total_rules,
+                rules_with_cve=rules_with_cve,
+                cve_rule_relations=cve_rule_relations,
+            ),
+        )
 
         for asset in REQUIRED_ASSETS:
             try:
@@ -655,11 +1006,17 @@ def build(args: argparse.Namespace) -> None:
             if category.written_file_count == 0
         ]
         excluded = excluded_category_entries(rules_dir, source_rule_files)
+        non_alert_rules_removed_total = sum(
+            source.non_alert_rules_removed
+            for category in category_results
+            for source in category.files
+        )
 
         manifest = {
-            "schema_version": 1,
+            "schema_version": 3,
             "name": "galaxy-sca-suricata-rules",
             "source_url": args.source_url,
+            "source_md5": source_md5,
             "et_open_version": et_version,
             "build_timestamp": build_timestamp,
             "ruleset_version": ruleset_version,
@@ -673,7 +1030,16 @@ def build(args: argparse.Namespace) -> None:
                 "file": "classification.config",
                 "sha256": classification_sha256,
             },
+            "rule_actions": action_summary,
+            "cve": {
+                "index_json": CVE_INDEX_NAME,
+                "index_markdown": CVE_INDEX_MD_NAME,
+                "rules_with_cve": rules_with_cve,
+                "unique_cve_count": len(cve_index),
+                "cve_rule_relations": cve_rule_relations,
+            },
             "total_rules": total_rules,
+            "non_alert_rules_removed": non_alert_rules_removed_total,
             "category_count": len(categories),
             "total_files_written": sum(
                 category.written_file_count for category in category_results
@@ -684,6 +1050,13 @@ def build(args: argparse.Namespace) -> None:
             "skipped_empty_source_files": skipped_empty_source_files,
             "missing_mapped_source_files": missing_mapped,
             "filters": {
+                "mode": "passive-ids",
+                "allowed_rule_actions": ["alert"],
+                "excluded_rule_actions": list(EXCLUDED_RULE_ACTIONS),
+                "blocking_actions_reason": (
+                    "Suricata captures through AF_PACKET as a passive IDS and "
+                    "cannot block or reject traffic"
+                ),
                 "active_rule_prefix": "alert ",
                 "disabled_rules_included": False,
                 "excluded_signature_severity": ["Informational"],
@@ -703,10 +1076,11 @@ def build(args: argparse.Namespace) -> None:
                 ),
                 "criteria": (
                     "Only active rule lines beginning with 'alert ' are included. "
-                    "Active rules whose signature_severity metadata value is "
-                    "Informational are removed. Disabled or commented rules and "
-                    "all source files outside the scenario mapping are excluded. "
-                    "Rule text is otherwise unchanged."
+                    "Active pass/drop/reject rules are removed because the sensor "
+                    "runs as a passive AF_PACKET IDS. Active rules whose "
+                    "signature_severity metadata value is Informational are removed. "
+                    "Disabled or commented rules and all source files outside the "
+                    "scenario mapping are excluded. Rule text is otherwise unchanged."
                 ),
             },
         }
@@ -714,6 +1088,22 @@ def build(args: argparse.Namespace) -> None:
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
         write_bytes(output / MANIFEST_NAME, manifest_bytes)
+        write_bytes(
+            output / README_NAME,
+            build_readme(
+                et_version=et_version,
+                build_timestamp=build_timestamp,
+                ruleset_version=ruleset_version,
+                source_url=args.source_url,
+                source_md5=source_md5,
+                total_rules=total_rules,
+                rules_with_cve=rules_with_cve,
+                unique_cve_count=len(cve_index),
+                action_summary=action_summary,
+                category_results=category_results,
+                categories=categories,
+            ),
+        )
 
         # RULESET_VERSION is written last so a local consumer can use the same
         # completion marker that sync-rules.sh provides at runtime.
@@ -724,6 +1114,11 @@ def build(args: argparse.Namespace) -> None:
 
     print(f"ET Open version: {et_version}")
     print(f"Ruleset version: {ruleset_version}")
+    print(f"Removed non-alert (passive IDS) rules: {non_alert_rules_removed_total}")
+    print(
+        f"CVE coverage: {rules_with_cve} rules, {len(cve_index)} unique CVEs, "
+        f"{cve_rule_relations} CVE-rule relations"
+    )
     print(
         f"Included {total_rules} rules in {sum(category.written_file_count for category in category_results)} "
         f"files across {len(categories)} categories"
