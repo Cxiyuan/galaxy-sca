@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: sensor-zeek-${{ github.ref }}
@@ -46,18 +47,18 @@ jobs:
 
       - name: Export image for QA
         run: |
-          mkdir -p dist
-          docker save sensor-zeek:ci -o dist/zeek-image.tar
-          printf '%s\n' "sensor-zeek:ci" > dist/image-tag.txt
-          ls -lh dist/zeek-image.tar dist/image-tag.txt
+          mkdir -p dist/zeek-image
+          docker save sensor-zeek:ci -o dist/zeek-image/zeek-image.tar
+          printf '%s\n' "sensor-zeek:ci" > dist/zeek-image/image-tag.txt
+          ls -lh dist/zeek-image/zeek-image.tar dist/zeek-image/image-tag.txt
 
       - name: Upload image artifact
         uses: actions/upload-artifact@v4
         with:
           name: zeek-image
           path: |
-            dist/zeek-image.tar
-            dist/image-tag.txt
+            dist/zeek-image/zeek-image.tar
+            dist/zeek-image/image-tag.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -66,6 +67,7 @@ jobs:
     uses: ./.github/workflows/qa-zeek.yml
     with:
       image-artifact: zeek-image
+      image-tag: sensor-zeek:ci
 
   publish:
     needs: [build, qa]
