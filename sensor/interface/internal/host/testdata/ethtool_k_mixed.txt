@@ -1,0 +1,8 @@
+Features for mon0:
+rx-checksumming: on
+tx-checksumming: off [fixed]
+scatter-gather: on
+		tx-scatter-gather: off [fixed]
+tcp-segmentation-offload: off
+udp-fragmentation-offload: off [fixed]
+generic-receive-offload: off

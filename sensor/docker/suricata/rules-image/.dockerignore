@@ -1,0 +1,7 @@
+# The build context only needs the Dockerfile inputs. ET Open rules are
+# downloaded inside the builder stage and must never be committed or sent as
+# build context.
+*
+!Dockerfile
+!build_rules.py
+!sync-rules.sh

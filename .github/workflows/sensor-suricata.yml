@@ -1,0 +1,216 @@
+name: sensor-suricata
+
+# 主镜像只包含 Suricata 本体、配置与规则热加载脚本，不再内置规则；规则由独立的
+# sensor-suricata-rules 镜像构建并挂载到 /var/lib/suricata/rules。
+# 因此这里只跟踪主镜像相关文件的变更，rules-image/** 的变动由
+# sensor-suricata-rules.yml 负责，避免规则更新触发主镜像重建。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sensor/docker/suricata/Dockerfile"
+      - "sensor/docker/suricata/entrypoint.sh"
+      - "sensor/docker/suricata/watch-rules.sh"
+      - "sensor/docker/suricata/suricata.yaml"
+      - "sensor/docker/suricata/patches/**"
+      - ".github/workflows/sensor-suricata.yml"
+  pull_request:
+    paths:
+      - "sensor/docker/suricata/Dockerfile"
+      - "sensor/docker/suricata/entrypoint.sh"
+      - "sensor/docker/suricata/watch-rules.sh"
+      - "sensor/docker/suricata/suricata.yaml"
+      - "sensor/docker/suricata/patches/**"
+      - ".github/workflows/sensor-suricata.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: sensor-suricata-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: sensor-suricata
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compute image reference
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "ref=${REGISTRY}/${owner}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.ref }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: sensor/docker/suricata
+          file: sensor/docker/suricata/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          load: ${{ github.event_name == 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 主镜像与规则镜像使用不同的 GHA 缓存 scope，避免互相覆盖。
+          cache-from: type=gha,scope=suricata-main
+          cache-to: type=gha,mode=max,scope=suricata-main
+
+      # 主镜像不再内置规则，冒烟测试不能依赖 entrypoint 或镜像内自带的规则文件。
+      # 用 tmpfs 覆盖规则目录，放入一条最小规则并从 /etc/suricata 复制
+      # classification.config 到该目录，然后直接调用 suricata -T 校验配置。
+      # 同时断言 OISF 内置事件规则已从主镜像移除，规则只存在于独立规则镜像。
+      - name: Smoke test configuration
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          image="$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n 1)"
+          docker run --rm \
+            --tmpfs /var/lib/suricata/rules:size=16m \
+            --entrypoint /bin/sh \
+            "$image" -c '
+              set -eu
+              mkdir -p /var/lib/suricata/rules
+              printf "%s\n" "alert ip any any -> any any (msg:\"smoke test\"; sid:1000001; rev:1;)" \
+                > /var/lib/suricata/rules/suricata.rules
+              cp /etc/suricata/classification.config /var/lib/suricata/rules/classification.config
+              command -v suricatasc
+              suricatasc --help >/dev/null
+              test ! -e /usr/share/suricata/rules
+              exec suricata -T -c /etc/suricata/suricata.yaml
+            '
+
+      # T9 契约：规则卷校验通过后执行采集器渲染的 SURICATA_RUN_SCRIPT；脚本使用
+      # --af-packet=<iface> 而不是 -i，并把 runmode/threads/cluster-id 等全部参数
+      # 通过 --set 注入。这里用 run-mode=lo 的冒烟脚本，验证 entrypoint 真的执行
+      # 了脚本、脚本中的 suricata -T 通过；再用 --dump-config 断言关键配置项的值。
+      - name: Smoke test collector run script
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          image="$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n 1)"
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          rules_dir="$workdir/rules"
+          mkdir -p "$rules_dir"
+          printf '%s\n' 'alert ip any any -> any any (msg:"smoke test"; sid:1000001; rev:1;)' \
+            > "$rules_dir/suricata.rules"
+          container="$(docker create "$image")"
+          docker cp "$container:/etc/suricata/classification.config" \
+            "$rules_dir/classification.config"
+          docker rm "$container" >/dev/null
+
+          script="$workdir/run-suricata.sh"
+          cat > "$script" <<'SH'
+          #!/bin/sh
+          set -eu
+          printf '%s\n' 'run-suricata-smoke: executed'
+          exec suricata -T \
+            -c /etc/suricata/suricata.yaml \
+            -l /var/log/suricata \
+            --af-packet=lo \
+            --set runmode=workers \
+            --set af-packet.0.threads=1 \
+            --set af-packet.0.cluster-id=12345 \
+            --set af-packet.0.cluster-type=cluster_flow \
+            --set af-packet.0.tpacket-v3=yes \
+            --set af-packet.0.ring-size=2048 \
+            --set af-packet.0.block-size=32768 \
+            --set af-packet.0.buffer-size=32768 \
+            --set af-packet.0.checksum-checks=kernel \
+            --set af-packet.0.disable-promisc=no \
+            --set capture.disable-offloading=no \
+            --set default-packet-size=9018 \
+            --set outputs.0.eve-log.community-id=yes
+          SH
+          chmod 0755 "$script"
+
+          output="$(docker run --rm --read-only \
+            --tmpfs /var/log/suricata:size=16m \
+            --tmpfs /var/run/suricata:size=1m \
+            -e SURICATA_RULES_WATCH=0 \
+            -v "$rules_dir:/var/lib/suricata/rules:ro" \
+            -v "$script:/etc/galaxy-sca/suricata/run-suricata.sh:ro" \
+            "$image" 2>&1)"
+          printf '%s\n' "$output"
+          grep -F 'run-suricata-smoke: executed' <<<"$output"
+
+          dump="$(docker run --rm --read-only \
+            --tmpfs /var/log/suricata:size=16m \
+            --entrypoint /bin/sh \
+            "$image" -c '
+              exec suricata --dump-config \
+                -c /etc/suricata/suricata.yaml \
+                --af-packet=lo \
+                --set runmode=workers \
+                --set af-packet.0.threads=1 \
+                --set af-packet.0.cluster-id=12345 \
+                --set af-packet.0.cluster-type=cluster_flow \
+                --set af-packet.0.tpacket-v3=yes \
+                --set af-packet.0.ring-size=2048 \
+                --set af-packet.0.block-size=32768 \
+                --set af-packet.0.buffer-size=32768 \
+                --set af-packet.0.checksum-checks=kernel \
+                --set af-packet.0.disable-promisc=no \
+                --set capture.disable-offloading=no \
+                --set default-packet-size=9018 \
+                --set outputs.0.eve-log.community-id=yes
+            ')"
+          for expected in \
+            'runmode = workers' \
+            'stats.enabled = yes' \
+            'af-packet.0.threads = 1' \
+            'af-packet.0.cluster-id = 12345' \
+            'af-packet.0.cluster-type = cluster_flow' \
+            'af-packet.0.tpacket-v3 = yes' \
+            'af-packet.0.ring-size = 2048' \
+            'af-packet.0.block-size = 32768' \
+            'af-packet.0.buffer-size = 32768' \
+            'af-packet.0.checksum-checks = kernel' \
+            'af-packet.0.disable-promisc = no' \
+            'capture.disable-offloading = no' \
+            'default-packet-size = 9018' \
+            'outputs.0.eve-log.community-id = yes'; do
+            grep -F "$expected" <<<"$dump"
+          done
+
+          # 规则卷契约：缺少 suricata.rules / classification.config 时 entrypoint
+          # 必须在执行脚本前拒绝启动，避免“空规则”静默运行。
+          if docker run --rm --read-only \
+            --tmpfs /var/log/suricata:size=16m \
+            -e SURICATA_RULES_WATCH=0 \
+            -v "$script:/etc/galaxy-sca/suricata/run-suricata.sh:ro" \
+            "$image" >"$workdir/missing-rules.log" 2>&1; then
+            echo 'ERROR: entrypoint accepted an empty rules volume' >&2
+            exit 1
+          fi
+          grep -F 'rules volume is not ready' "$workdir/missing-rules.log"

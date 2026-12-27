@@ -1,0 +1,11 @@
+{
+  "return": "OK",
+  "message": {
+    "capture.kernel_packets": 1000000,
+    "capture.kernel_drops": 0,
+    "capture.errors": 2,
+    "decoder.afpacket.trunc_pkt": 4,
+    "tcp.reassembly_gap": 5,
+    "uptime": 3600
+  }
+}

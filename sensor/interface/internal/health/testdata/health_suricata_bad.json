@@ -1,0 +1,4 @@
+{
+  "return": "OK",
+  "message": {
+    "capture.kernel_packets": 1,

@@ -1,0 +1,113 @@
+--- a/src/output-json.c
++++ b/src/output-json.c
+@@ -120,6 +120,28 @@
+ 
+ /* Default Sensor ID value */
+ static int64_t sensor_id = -1; /* -1 = not defined */
++
++/**
++ * \brief Galaxy SCA output policy: EVE may only carry alert events.
++ *
++ * Network information records (flow, netflow, dns, http, tls, anomaly,
++ * stats, packet, fileinfo, ...) are not payload/signature detection results
++ * and must never be written by this build. Keeping the policy in code as
++ * well as in suricata.yaml guarantees the constraint even if the YAML
++ * configuration is changed at runtime.
++ */
++bool EveOutputOnlyAlert(void)
++{
++    return true;
++}
++
++/**
++ * \brief Check whether an EVE event type is a rule-match alert.
++ */
++static bool EveOutputAlertEvent(const char *event_type)
++{
++    return event_type != NULL && strcmp(event_type, "alert") == 0;
++}
+ 
+ void EveFileInfo(SCJsonBuilder *jb, const File *ff, const uint64_t tx_id, const uint16_t flags)
+ {
+@@ -835,6 +857,12 @@
+     char timebuf[64];
+     const Flow *f = (const Flow *)p->flow;
+ 
++    if (EveOutputOnlyAlert() && !EveOutputAlertEvent(event_type)) {
++        SCLogDebug("suppressing non-alert EVE event type: %s",
++                event_type != NULL ? event_type : "(none)");
++        return NULL;
++    }
++
+     SCJsonBuilder *js = SCJbNewObject();
+     if (unlikely(js == NULL)) {
+         return NULL;
+@@ -961,6 +989,14 @@
+ 
+ int OutputJSONBuffer(json_t *js, LogFileCtx *file_ctx, MemBuffer **buffer)
+ {
++    if (EveOutputOnlyAlert()) {
++        const json_t *event_type = json_object_get(js, "event_type");
++        if (!json_is_string(event_type) ||
++                !EveOutputAlertEvent(json_string_value(event_type))) {
++            return 0;
++        }
++    }
++
+     if (file_ctx->sensor_name) {
+         json_object_set_new(js, "host",
+                             json_string(file_ctx->sensor_name));
+--- a/src/output-json.h
++++ b/src/output-json.h
+@@ -89,6 +89,9 @@
+ 
+ json_t *SCJsonString(const char *val);
+ 
++/* Galaxy SCA custom build: EVE output is restricted to rule-match alerts. */
++bool EveOutputOnlyAlert(void);
++
+ void CreateEveFlowId(SCJsonBuilder *js, const Flow *f);
+ void EveFileInfo(SCJsonBuilder *js, const File *file, const uint64_t tx_id, const uint16_t flags);
+ void EveTcpFlags(uint8_t flags, SCJsonBuilder *js);
+--- a/src/output-json-flow.c
++++ b/src/output-json-flow.c
+@@ -429,6 +429,11 @@
+     SCEnter();
+     OutputJsonThreadCtx *thread = thread_data;
+ 
++    /* Galaxy SCA: flow records are network information, not rule-match alerts. */
++    if (EveOutputOnlyAlert()) {
++        SCReturnInt(TM_ECODE_OK);
++    }
++
+     /* reset */
+     MemBufferReset(thread->buffer);
+ 
+--- a/src/output-json-netflow.c
++++ b/src/output-json-netflow.c
+@@ -284,6 +284,11 @@
+     SCEnter();
+     OutputJsonThreadCtx *jhl = thread_data;
+ 
++    /* Galaxy SCA: netflow records are network information, not rule-match alerts. */
++    if (EveOutputOnlyAlert()) {
++        return TM_ECODE_OK;
++    }
++
+     SCJsonBuilder *jb = CreateEveHeaderFromNetFlow(f, 0);
+     if (unlikely(jb == NULL))
+         return TM_ECODE_OK;
+--- a/src/output-json-stats.c
++++ b/src/output-json-stats.c
+@@ -332,6 +332,11 @@
+     SCEnter();
+     JsonStatsLogThread *aft = (JsonStatsLogThread *)thread_data;
+ 
++    /* Galaxy SCA: stats records are not rule-match alerts. */
++    if (EveOutputOnlyAlert()) {
++        return 0;
++    }
++
+     struct timeval tval;
+     gettimeofday(&tval, NULL);
+ 

@@ -1,0 +1,4 @@
+NIC statistics:
+     rx_packets: 1000
+     tx_packets: 900
+     rx_bytes: 123456

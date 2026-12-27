@@ -1,0 +1,25 @@
+[
+  {
+    "ifindex": 12,
+    "ifname": "mon0",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 9000,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "02:00:00:00:00:01",
+    "addr_info": [
+      {
+        "family": "inet",
+        "local": "192.0.2.10",
+        "prefixlen": 24,
+        "scope": "global"
+      },
+      {
+        "family": "inet6",
+        "local": "fe80::1",
+        "prefixlen": 64,
+        "scope": "link"
+      }
+    ]
+  }
+]

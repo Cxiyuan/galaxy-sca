@@ -1,0 +1,16 @@
+[
+  {
+    "ifindex": 12,
+    "ifname": "mon0",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "PROMISC", "LOWER_UP"],
+    "mtu": 9000,
+    "qdisc": "pfifo_fast",
+    "operstate": "UP",
+    "linkmode": "DEFAULT",
+    "group": "default",
+    "txqlen": 1000,
+    "link_type": "ether",
+    "address": "02:00:00:00:00:01",
+    "broadcast": "ff:ff:ff:ff:ff:ff"
+  }
+]

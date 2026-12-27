@@ -1,0 +1,88 @@
+name: sensor-interface
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sensor/interface/**"
+      - ".github/workflows/sensor-interface.yml"
+  pull_request:
+    paths:
+      - "sensor/interface/**"
+      - ".github/workflows/sensor-interface.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sensor-interface-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: sensor/interface
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sensor/interface/go.mod
+          cache-dependency-path: sensor/interface/go.sum
+
+      - name: Verify modules
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod
+
+      - name: Verify formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Check rendered shell scripts
+        run: |
+          find . -path '*/testdata/*' -name '*.sh' -print0 |
+          while IFS= read -r -d '' file; do
+            echo "sh -n $file"
+            sh -n "$file"
+          done
+
+      - name: Validate compose golden files
+        run: |
+          docker compose -f internal/runtime/testdata/golden/default-compose.yaml config -q
+          docker compose -f internal/runtime/testdata/golden/custom-compose.yaml config -q
+
+      - name: Build linux/amd64
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${GITHUB_SHA::12}" \
+            -o galaxy-collector ./cmd/galaxy-collector
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: galaxy-collector-linux-amd64
+          path: sensor/interface/galaxy-collector
+          if-no-files-found: error
+          retention-days: 14
