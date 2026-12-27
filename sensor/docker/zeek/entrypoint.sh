@@ -1,5 +1,5 @@
 #!/bin/sh
-# Galaxy SCA Zeek 传感器入口脚本：zeekctl manager/logger/worker 集群模式。
+# Galaxy SCA Zeek 传感器入口脚本：zeekctl manager/logger/proxy/worker 集群模式。
 #
 # 采集器将渲染好的 node.cfg / zeekctl.cfg / local.zeek 只读挂载到
 # ZEEK_CONFIG_DIR；本脚本校验并把它们链接到 zeekctl 的固定路径，然后执行

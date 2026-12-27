@@ -42,7 +42,6 @@ docker run --rm \
     --cap-add NET_ADMIN \
     --security-opt no-new-privileges:true \
     --read-only \
-    --cpuset-cpus 0,1 \
     -v "$CONF_DIR:/etc/galaxy-sca/zeek:ro" \
     -v "$LOG_DIR:/var/log/zeek" \
     -v "$STATE_DIR:/var/lib/zeek" \
@@ -90,7 +89,12 @@ if [ "$health" != "healthy" ]; then
 fi
 
 echo "== zeekctl status =="
-status_out="$(docker exec "$CONTAINER" /usr/local/zeek/bin/zeekctl status)"
+if ! status_out="$(docker exec "$CONTAINER" /usr/local/zeek/bin/zeekctl status 2>&1)"; then
+    echo "ERROR: zeekctl status failed" >&2
+    printf '%s\n' "$status_out" >&2
+    docker logs "$CONTAINER" 2>&1 || true
+    exit 1
+fi
 printf '%s\n' "$status_out"
 
 nodes="$(printf '%s\n' "$status_out" | grep -Ec '^[^[:space:]]+[[:space:]]+(manager|logger|worker|proxy)[[:space:]]+[^[:space:]]+[[:space:]]+running([[:space:]]|$)' || true)"
@@ -106,9 +110,9 @@ if [ "$workers" -ne 2 ]; then
 fi
 
 echo "== AF_PACKET workers =="
-# run-zeek 包装脚本的命令行同样包含 af_packet::mon0；这里只匹配真正的
+# run-zeek 包装脚本的命令行同样包含 af_packet::mon0；这里只保留真正的
 # /usr/local/zeek/bin/zeek 进程，避免把包装脚本算成 worker。
-procs="$(docker exec "$CONTAINER" pgrep -af '/usr/local/zeek/bin/zeek .*af_packet::mon0' || true)"
+procs="$(docker exec "$CONTAINER" pgrep -af '/usr/local/zeek/bin/zeek' 2>/dev/null | grep 'af_packet::mon0' || true)"
 printf '%s\n' "$procs"
 proc_count="$(printf '%s\n' "$procs" | grep -c 'af_packet::mon0' || true)"
 if [ "$proc_count" -ne 2 ]; then
@@ -134,6 +138,59 @@ done
 
 echo "== log directory =="
 docker exec "$CONTAINER" sh -c 'test -L /var/log/zeek/current && ls -ld /var/log/zeek/current'
+
+echo "== capture_loss.log TSV =="
+# capture-loss 的首次 measurement 在 worker 启动 60s 后，日志由 logger 节点
+# 写出；等待文件出现且非空，最多约 90 秒，不假定它即时存在。
+capture_log="$LOG_DIR/current/capture_loss.log"
+i=0
+while [ "$i" -lt 45 ] && [ ! -s "$capture_log" ]; do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" != "true" ]; then
+        echo "ERROR: container stopped while waiting for capture_loss.log" >&2
+        docker logs "$CONTAINER" 2>&1 || true
+        exit 1
+    fi
+    sleep 2
+    i=$((i + 1))
+done
+
+if [ ! -s "$capture_log" ]; then
+    echo "ERROR: $capture_log missing or empty after ~90s" >&2
+    ls -l "$LOG_DIR/current" 2>&1 || true
+    docker logs "$CONTAINER" 2>&1 | tail -n 50 || true
+    docker exec "$CONTAINER" /usr/local/zeek/bin/zeekctl status 2>&1 || true
+    exit 1
+fi
+if [ ! -r "$capture_log" ]; then
+    echo "ERROR: $capture_log is not readable by the CI user" >&2
+    ls -l "$capture_log" 2>&1 || true
+    exit 1
+fi
+
+# per-filter use_json=F 失效时 json-logs 会把该流写成 JSON：没有 TSV 头，
+# 首行/数据行以 '{' 开头。先单独判定，给出明确诊断。
+if grep -Eq '^\{' "$capture_log"; then
+    echo "ERROR: capture_loss.log contains JSON lines, expected TSV" >&2
+    head -n 10 "$capture_log" >&2 || true
+    exit 1
+fi
+
+first_line="$(head -n 1 "$capture_log")"
+case "$first_line" in
+    '#separator '*) ;;
+    *)
+        echo "ERROR: capture_loss.log first line is not a '#separator ' directive" >&2
+        printf 'first line: %s\n' "$first_line" >&2
+        head -n 10 "$capture_log" >&2 || true
+        exit 1
+        ;;
+esac
+if ! grep -q '^#fields' "$capture_log"; then
+    echo "ERROR: capture_loss.log has no '#fields' header line" >&2
+    head -n 10 "$capture_log" >&2 || true
+    exit 1
+fi
+echo "ok: capture_loss.log is TSV"
 
 echo "== TERM =="
 docker stop --time 30 "$CONTAINER" >/dev/null

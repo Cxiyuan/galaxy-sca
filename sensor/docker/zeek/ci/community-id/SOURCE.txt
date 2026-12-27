@@ -1,0 +1,33 @@
+Community ID test fixtures
+==========================
+
+Upstream repository: https://github.com/corelight/community-id-spec
+Pinned commit:       b1fe530faa0c6edc56fad01abf0bfe71f01134ed
+License:             BSD 3-Clause (see COPYING, Copyright (c) 2017-2018 Corelight, Inc.)
+
+Files copied unmodified from the pinned commit:
+
+  upstream pcaps/combined.pcap.gz          -> combined.pcap.gz
+  upstream baseline/baseline_deflt.json    -> baseline_deflt.json
+  upstream baseline/baseline_seed1.json    -> baseline_seed1.json
+  upstream COPYING                         -> COPYING
+
+SHA-256 of the copied files:
+
+  d4b34207d16524477970b0581149ccad1921a7d7150529665222ba99f5307fdc  combined.pcap.gz
+  bf2a59debb5c10866fa2dbeeb93d960576dc150ea96564c37143a439402ab573  baseline_deflt.json
+  e6c4bde1cf774a7bd464379be90941638c546798d5b304ae54c5ff91f4c55062  baseline_seed1.json
+  b6e27e3172626378bef2898de29e2a27c28222c7f82d6774eb2d8c155f84a0ea  COPYING
+
+Derived file (not upstream):
+
+  expected_seed7.json
+    Strict-support-set rows (TCP/UDP with distinct endpoints + bidirectional
+    ICMPv4/ICMPv6 echo) for seed 7. Generated with the reference algorithm in
+    check.py (Python standard library SHA-1/base64). Before generating it, the
+    same reference implementation was checked against every row of
+    baseline_deflt.json (seed 0) and baseline_seed1.json (seed 1): all 23 rows
+    of each file match. check.py re-verifies this relationship on every run.
+    SHA-256: 9320ece23255af4d3c5237a982b7e8fc2eaf8fc341b829e14fb408569d91b18d
+
+Network use: none. run.sh only reads these local files.
