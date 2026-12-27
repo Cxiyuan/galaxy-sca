@@ -1,0 +1,42 @@
+[Unit]
+Description=Galaxy SCA body uploader (Zeek body stream -> MinIO S3)
+Documentation=file:/etc/galaxy-sca/body-uploader.env
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=galaxy-sca
+Group=galaxy-sca
+RuntimeDirectory=galaxy-sca
+RuntimeDirectoryMode=0750
+EnvironmentFile=-/etc/galaxy-sca/body-uploader.env
+ExecStart=/usr/local/bin/galaxy-body-uploader --socket /run/galaxy-sca/body.sock
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=20s
+
+# Hardening: the uploader needs no privileges, no local body storage, and only
+# the runtime directory for its socket.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/run/galaxy-sca
+
+# One uploader handles up to eight Zeek workers by default; the S3 client keeps
+# a small idle connection pool.
+LimitNOFILE=65536
+MemoryMax=384M
+
+[Install]
+WantedBy=multi-user.target
