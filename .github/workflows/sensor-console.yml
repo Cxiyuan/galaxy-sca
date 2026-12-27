@@ -127,6 +127,71 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Build body uploader linux/amd64
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go build -trimpath -ldflags "-s -w" \
+            -o galaxy-body-uploader ./console/cmd/galaxy-body-uploader
+
+      - name: Verify body uploader binary
+        run: test "$(./galaxy-body-uploader --version)" = "0.1.0-m1"
+
+      - name: Upload body uploader binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: galaxy-body-uploader-linux-amd64
+          path: sensor/galaxy-body-uploader
+          if-no-files-found: error
+          retention-days: 14
+
+  uploader-image:
+    name: Build body uploader image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and load body uploader image
+        uses: docker/build-push-action@v6
+        with:
+          context: sensor
+          file: sensor/console/deploy/uploader/Dockerfile
+          load: true
+          tags: galaxy-body-uploader:ci
+          cache-from: type=gha,scope=sensor-uploader
+          cache-to: type=gha,mode=max,scope=sensor-uploader
+
+      - name: Smoke-test body uploader image
+        run: test "$(docker run --rm galaxy-body-uploader:ci --version)" = "0.1.0-m1"
+
+      - name: Export body uploader image for QA
+        run: |
+          set -euo pipefail
+          mkdir -p dist/body-uploader-image
+          docker save galaxy-body-uploader:ci -o dist/body-uploader-image/body-uploader-image.tar
+          printf '%s\n' "galaxy-body-uploader:ci" > dist/body-uploader-image/image-tag.txt
+          docker image inspect --format='{{.Id}}' galaxy-body-uploader:ci > dist/body-uploader-image/image-id.txt
+          ls -lh dist/body-uploader-image/body-uploader-image.tar \
+            dist/body-uploader-image/image-tag.txt dist/body-uploader-image/image-id.txt
+
+      - name: Upload body uploader image
+        uses: actions/upload-artifact@v4
+        with:
+          name: body-uploader-image
+          path: |
+            sensor/dist/body-uploader-image/body-uploader-image.tar
+            sensor/dist/body-uploader-image/image-tag.txt
+            sensor/dist/body-uploader-image/image-id.txt
+          if-no-files-found: error
+          retention-days: 7
+
   qa:
     needs: test
     uses: ./.github/workflows/qa-sensor-manager.yml

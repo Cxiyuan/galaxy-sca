@@ -1,0 +1,52 @@
+# Compose fragment for a Zeek container plus the body uploader.
+# The shared volume carries only the UDS socket, never body files.
+services:
+  # Docker creates a named volume as root:root. The uploader runs as 65532 and
+  # cannot create the socket until the shared directory is group-writable.
+  body-sock-init:
+    image: busybox:1.36
+    command: ["sh", "-c", "chown 65532:65532 /run/galaxy-sca && chmod 0770 /run/galaxy-sca"]
+    user: "0:0"
+    restart: "no"
+    volumes:
+      - body-sock:/run/galaxy-sca
+
+  body-uploader:
+    image: ghcr.io/cxiyuan/galaxy-sca/galaxy-body-uploader:latest
+    user: "65532:65532"
+    command: ["--socket", "/run/galaxy-sca/body.sock"]
+    env_file:
+      - ./body-uploader.env
+    depends_on:
+      body-sock-init:
+        condition: service_completed_successfully
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - body-sock:/run/galaxy-sca
+    restart: unless-stopped
+    networks:
+      - sensor-net
+
+  zeek:
+    image: ghcr.io/cxiyuan/galaxy-sca/zeek-sensor:latest
+    # The Zeek process must have the uploader's primary group (65532) as a
+    # supplementary group so the 0660 socket is reachable.
+    group_add:
+      - "65532"
+    depends_on:
+      body-sock-init:
+        condition: service_completed_successfully
+    volumes:
+      - body-sock:/run/galaxy-sca
+    networks:
+      - sensor-net
+
+volumes:
+  body-sock:
+
+networks:
+  sensor-net:
