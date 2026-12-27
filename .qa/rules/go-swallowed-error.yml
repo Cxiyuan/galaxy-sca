@@ -1,0 +1,20 @@
+id: go-swallowed-error
+language: Go
+severity: error
+message: Error branch is empty; the failure is silently discarded.
+note: Return, wrap, or explicitly record the error instead of swallowing it.
+files:
+  - "**/*.go"
+ignores:
+  - "**/*_test.go"
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  all:
+    - kind: if_statement
+    - has:
+        field: condition
+        pattern: $ERR != nil
+    - has:
+        field: consequence
+        regex: '^\{\s*\}$'

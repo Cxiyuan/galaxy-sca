@@ -1,0 +1,9 @@
+id: go-context-todo
+valid:
+  - |
+    package sample
+    func f() { _ = context.Background() }
+invalid:
+  - |
+    package sample
+    func f() { _ = context.TODO() }

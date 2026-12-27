@@ -1,0 +1,8 @@
+id: go-placeholder-comment
+snapshots:
+  "package sample\n// TODO: implement this.\nfunc f() {}\n":
+    labels:
+    - source: "// TODO: implement this."
+      style: primary
+      start: 15
+      end: 39

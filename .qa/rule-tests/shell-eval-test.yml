@@ -1,0 +1,7 @@
+id: shell-eval
+valid:
+  - |
+    printf '%s\n' "$value"
+invalid:
+  - |
+    eval "$cmd"

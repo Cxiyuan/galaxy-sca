@@ -1,0 +1,19 @@
+id: go-silent-error-return-nil
+valid:
+  - |
+    package sample
+    func f(err error) error {
+        if err != nil {
+            return err
+        }
+        return nil
+    }
+invalid:
+  - |
+    package sample
+    func f(err error) error {
+        if err != nil {
+            return nil
+        }
+        return nil
+    }

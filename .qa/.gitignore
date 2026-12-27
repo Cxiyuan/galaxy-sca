@@ -1,0 +1,3 @@
+console-e2e/node_modules/
+console-e2e/playwright-report/
+console-e2e/test-results/

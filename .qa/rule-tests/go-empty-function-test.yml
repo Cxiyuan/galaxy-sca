@@ -1,0 +1,13 @@
+id: go-empty-function
+valid:
+  - |
+    package sample
+    func Empty() { return }
+invalid:
+  - |
+    package sample
+    func Empty() {}
+  - |
+    package sample
+    type T struct{}
+    func (t T) Empty() {}

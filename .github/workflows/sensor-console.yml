@@ -1,0 +1,135 @@
+name: sensor-console
+
+on:
+  push:
+    branches: [main, initial-sensor-stack]
+    paths:
+      - "sensor/console/**"
+      - "sensor/internal/**"
+      - "sensor/go.mod"
+      - "sensor/go.sum"
+      - "sensor/interface/deploy/**"
+      - ".github/workflows/sensor-console.yml"
+      - ".github/workflows/qa-sensor-manager.yml"
+      - ".qa/console-*.sh"
+      - ".qa/console-e2e/**"
+      - ".qa/fake-collector.sh"
+      - ".qa/job-status.py"
+      - ".qa/golangci.yml"
+      - ".qa/golangci-errcheck.yml"
+  pull_request:
+    paths:
+      - "sensor/console/**"
+      - "sensor/internal/**"
+      - "sensor/go.mod"
+      - "sensor/go.sum"
+      - "sensor/interface/deploy/**"
+      - ".github/workflows/sensor-console.yml"
+      - ".github/workflows/qa-sensor-manager.yml"
+      - ".qa/console-*.sh"
+      - ".qa/console-e2e/**"
+      - ".qa/fake-collector.sh"
+      - ".qa/job-status.py"
+      - ".qa/golangci.yml"
+      - ".qa/golangci-errcheck.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sensor-console-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: sensor
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sensor/console/web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: sensor/console/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify modules
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      - name: Build web console
+        working-directory: sensor/console/web
+        run: npm run build
+
+      - name: Verify web console build
+        working-directory: sensor/console/web
+        run: test -f dist/index.html
+
+      # Publish the CI-built SPA for QA browser tests and local preview.
+      - name: Upload web console dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: galaxy-console-web-dist
+          path: sensor/console/web/dist
+          if-no-files-found: error
+          retention-days: 14
+
+      # The Go checks below run after the web build so console/web's go:embed
+      # picks up real dist assets instead of the placeholder .gitkeep.
+      - name: Verify formatting
+        run: |
+          unformatted="$(gofmt -l console/cmd console/internal console/web/embed.go)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./console/...
+
+      - name: Test
+        run: go test ./console/...
+
+      - name: Build console linux/amd64
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${GITHUB_SHA::12}" \
+            -o galaxy-console ./console/cmd/galaxy-console
+
+      - name: Upload console binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: galaxy-console-linux-amd64
+          path: sensor/galaxy-console
+          if-no-files-found: error
+          retention-days: 14
+
+  qa:
+    needs: test
+    uses: ./.github/workflows/qa-sensor-manager.yml
+    with:
+      console-artifact: galaxy-console-linux-amd64
+      web-artifact: galaxy-console-web-dist

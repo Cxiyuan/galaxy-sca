@@ -1,0 +1,19 @@
+id: shell-curl-pipe-shell
+language: Bash
+severity: error
+message: Downloaded content is piped directly into a shell.
+note: Download, verify a checksum, then execute the file.
+files:
+  - "**/*.sh"
+ignores:
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  all:
+    - pattern: $DOWNLOAD | $SHELL
+    - has:
+        pattern: $DOWNLOAD
+        regex: '(?i)\b(curl|wget)\b'
+    - has:
+        pattern: $SHELL
+        regex: '(?i)^(sh|bash|zsh|/bin/sh|/bin/bash)$'

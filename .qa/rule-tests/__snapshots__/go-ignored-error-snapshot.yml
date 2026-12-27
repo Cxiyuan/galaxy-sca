@@ -1,0 +1,8 @@
+id: go-ignored-error
+snapshots:
+  "package sample\nfunc f(err error) { _ = err }\n":
+    labels:
+    - source: _ = err
+      style: primary
+      start: 35
+      end: 42

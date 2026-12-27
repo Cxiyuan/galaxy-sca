@@ -1,0 +1,13 @@
+id: go-context-todo
+language: Go
+severity: warning
+message: context.TODO() left in production code.
+note: Pass a real context or use context.Background() only at the process boundary.
+files:
+  - "**/*.go"
+ignores:
+  - "**/*_test.go"
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  pattern: context.TODO()

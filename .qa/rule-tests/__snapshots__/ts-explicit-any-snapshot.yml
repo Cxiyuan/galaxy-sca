@@ -1,0 +1,8 @@
+id: ts-explicit-any
+snapshots:
+  "const value = input as any\n":
+    labels:
+    - source: input as any
+      style: primary
+      start: 14
+      end: 26

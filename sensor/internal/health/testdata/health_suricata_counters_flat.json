@@ -1,0 +1,7 @@
+{
+  "capture.kernel_packets": 3000,
+  "capture.kernel_drops": 0,
+  "capture.errors": 0,
+  "decoder.afpacket.trunc_pkt": 8,
+  "tcp.reassembly_gap": 9
+}

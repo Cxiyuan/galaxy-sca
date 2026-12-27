@@ -1,0 +1,8 @@
+id: shell-set-plus-e
+snapshots:
+  "set +e\nrun\n":
+    labels:
+    - source: set +e
+      style: primary
+      start: 0
+      end: 6

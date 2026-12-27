@@ -1,0 +1,166 @@
+name: sensor-zeek
+
+on:
+  push:
+    branches: [main, initial-sensor-stack]
+    paths:
+      - "sensor/docker/zeek/**"
+      - "sensor/internal/render/testdata/golden/**"
+      - "sensor/interface/deploy/**"
+      - ".github/workflows/sensor-zeek.yml"
+      - ".github/workflows/qa-zeek.yml"
+      - ".qa/zeek-static-contract.sh"
+  pull_request:
+    paths:
+      - "sensor/docker/zeek/**"
+      - "sensor/internal/render/testdata/golden/**"
+      - "sensor/interface/deploy/**"
+      - ".github/workflows/sensor-zeek.yml"
+      - ".github/workflows/qa-zeek.yml"
+      - ".qa/zeek-static-contract.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sensor-zeek-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: sensor-zeek
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Zeek image
+        uses: docker/build-push-action@v6
+        with:
+          context: sensor/docker/zeek
+          file: sensor/docker/zeek/Dockerfile
+          load: true
+          tags: sensor-zeek:ci
+          cache-from: type=gha,scope=sensor-zeek
+          cache-to: type=gha,mode=max,scope=sensor-zeek
+
+      - name: Export image for QA
+        run: |
+          mkdir -p dist/zeek-image
+          docker save sensor-zeek:ci -o dist/zeek-image/zeek-image.tar
+          printf '%s\n' "sensor-zeek:ci" > dist/zeek-image/image-tag.txt
+          docker image inspect --format='{{.Id}}' sensor-zeek:ci > dist/zeek-image/image-id.txt
+          ls -lh dist/zeek-image/zeek-image.tar dist/zeek-image/image-tag.txt dist/zeek-image/image-id.txt
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeek-image
+          path: |
+            dist/zeek-image/zeek-image.tar
+            dist/zeek-image/image-tag.txt
+            dist/zeek-image/image-id.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  qa:
+    needs: build
+    uses: ./.github/workflows/qa-zeek.yml
+    with:
+      image-artifact: zeek-image
+      image-tag: sensor-zeek:ci
+
+  publish:
+    needs: [build, qa]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - name: Download QA-tested image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: zeek-image
+          path: dist/zeek-image
+
+      - name: Load QA-tested image
+        run: |
+          tar="$(find dist/zeek-image -type f -name zeek-image.tar | head -n 1)"
+          test -n "$tar"
+          docker load -i "$tar"
+          tag="$(find dist/zeek-image -type f -name image-tag.txt -exec cat {} \; | head -n 1)"
+          test -n "$tag"
+          build_id="$(find dist/zeek-image -type f -name image-id.txt -exec cat {} \; | head -n 1)"
+          test -n "$build_id"
+          loaded_id="$(docker image inspect --format='{{.Id}}' "$tag")"
+          if [ "$build_id" != "$loaded_id" ]; then
+            echo "ERROR: loaded image ID $loaded_id does not match QA artifact ID $build_id" >&2
+            exit 1
+          fi
+          printf 'LOCAL_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
+
+      - name: Compute image reference
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "ref=${REGISTRY}/${owner}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag and push QA-tested image
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          sha_short="${GITHUB_SHA:0:7}"
+          sha_tag="${IMAGE_REF}:sha-${sha_short}"
+          tags="$sha_tag"
+          docker tag "$LOCAL_TAG" "$sha_tag"
+          if [ "${{ github.ref }}" = "refs/heads/${{ github.event.repository.default_branch }}" ]; then
+            latest_tag="${IMAGE_REF}:latest"
+            docker tag "$LOCAL_TAG" "$latest_tag"
+            tags="$tags $latest_tag"
+          fi
+          for t in $tags; do
+            docker push "$t"
+          done
+          repo_digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$sha_tag")"
+          digest="${repo_digest#*@}"
+          if [ -z "$digest" ]; then
+            echo "ERROR: pushed image has no repo digest" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          {
+            printf 'image: %s\n' "$IMAGE_REF"
+            printf 'digest: %s\n' "$digest"
+            printf 'ref: %s@%s\n' "$IMAGE_REF" "$digest"
+            printf 'tags:\n%s\n' "$tags"
+          } > dist/sensor-zeek-image-digest.txt
+          cat dist/sensor-zeek-image-digest.txt
+
+      - name: Upload image digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sensor-zeek-image-digest
+          path: dist/sensor-zeek-image-digest.txt
+          if-no-files-found: error
+          retention-days: 7

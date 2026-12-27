@@ -1,0 +1,194 @@
+name: qa-suricata
+
+on:
+  workflow_call:
+    inputs:
+      main-artifact:
+        type: string
+        default: ""
+      rules-artifact:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  main-image:
+    name: Suricata main image smoke
+    if: ${{ inputs.main-artifact != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Suricata image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.main-artifact }}
+          path: ${{ runner.temp }}/suricata-artifact
+
+      - name: Load and verify Suricata image
+        run: |
+          dir="$RUNNER_TEMP/suricata-artifact"
+          tar="$(find "$dir" -type f -name 'suricata-image.tar' | head -n 1)"
+          tag="$(find "$dir" -type f -name 'suricata-image.tag' -exec cat {} \; | head -n 1)"
+          sha="$(find "$dir" -type f -name 'suricata-image.tar.sha256' | head -n 1)"
+          test -n "$tar"
+          test -n "$tag"
+          test -n "$sha"
+          (cd "$(dirname "$tar")" && sha256sum -c "$(basename "$sha")")
+          docker load -i "$tar"
+          docker image inspect "$tag" >/dev/null
+          echo "SURICATA_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Run Suricata smoke
+        env:
+          WORK: /tmp/suricata-qa-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/suricata-evidence"
+          .qa/suricata-smoke.sh "$SURICATA_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/suricata-evidence/main-smoke.log"
+          grep -Fq 'suricata smoke passed' "$RUNNER_TEMP/suricata-evidence/main-smoke.log"
+
+      - name: Upload Suricata evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-suricata-smoke-evidence
+          path: |
+            /tmp/suricata-qa-evidence/evidence
+            ${{ runner.temp }}/suricata-evidence
+          if-no-files-found: ignore
+
+  community-id:
+    name: Suricata Community ID strict support set
+    if: ${{ inputs.main-artifact != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Suricata image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.main-artifact }}
+          path: ${{ runner.temp }}/suricata-artifact
+
+      - name: Load Suricata image
+        run: |
+          dir="$RUNNER_TEMP/suricata-artifact"
+          tar="$(find "$dir" -type f -name 'suricata-image.tar' | head -n 1)"
+          tag="$(find "$dir" -type f -name 'suricata-image.tag' -exec cat {} \; | head -n 1)"
+          sha="$(find "$dir" -type f -name 'suricata-image.tar.sha256' | head -n 1)"
+          test -n "$tar"
+          test -n "$tag"
+          test -n "$sha"
+          (cd "$(dirname "$tar")" && sha256sum -c "$(basename "$sha")")
+          docker load -i "$tar"
+          docker image inspect "$tag" >/dev/null
+          echo "SURICATA_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Run Community ID checks
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/suricata-evidence"
+          .qa/suricata-community-id.sh "$SURICATA_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/suricata-evidence/community-id.log"
+          grep -Fq 'suricata community-id smoke passed' "$RUNNER_TEMP/suricata-evidence/community-id.log"
+
+      - name: Upload Community ID evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-suricata-community-id-evidence
+          path: ${{ runner.temp }}/suricata-evidence
+          if-no-files-found: ignore
+
+  rules-image:
+    name: Suricata rules image smoke
+    if: ${{ inputs.rules-artifact != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Suricata rules image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.rules-artifact }}
+          path: ${{ runner.temp }}/suricata-rules-artifact
+
+      - name: Load and verify rules image
+        run: |
+          dir="$RUNNER_TEMP/suricata-rules-artifact"
+          tar="$(find "$dir" -type f -name 'suricata-rules-image.tar' | head -n 1)"
+          tag="$(find "$dir" -type f -name 'suricata-rules-image.tag' -exec cat {} \; | head -n 1)"
+          sha="$(find "$dir" -type f -name 'suricata-rules-image.tar.sha256' | head -n 1)"
+          test -n "$tar"
+          test -n "$tag"
+          test -n "$sha"
+          (cd "$(dirname "$tar")" && sha256sum -c "$(basename "$sha")")
+          docker load -i "$tar"
+          docker image inspect "$tag" >/dev/null
+          echo "SURICATA_RULES_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Run rules image smoke
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/suricata-evidence"
+          .qa/suricata-rules-smoke.sh "$SURICATA_RULES_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/suricata-evidence/rules-smoke.log"
+          grep -Fq 'suricata rules smoke passed' "$RUNNER_TEMP/suricata-evidence/rules-smoke.log"
+
+      - name: Upload rules image evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-suricata-rules-evidence
+          path: ${{ runner.temp }}/suricata-evidence
+          if-no-files-found: ignore
+
+  gate:
+    name: Suricata QA gate
+    if: always()
+    needs:
+      - main-image
+      - community-id
+      - rules-image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check artifact selection
+        run: |
+          if [ "${{ inputs.main-artifact }}" = "" ] && [ "${{ inputs.rules-artifact }}" = "" ]; then
+            echo "No Suricata artifact selected for QA." >&2
+            exit 1
+          fi
+
+      - name: Check upstream results
+        env:
+          MAIN_ARTIFACT: ${{ inputs.main-artifact }}
+          RULES_ARTIFACT: ${{ inputs.rules-artifact }}
+        run: |
+          if [ -n "$MAIN_ARTIFACT" ]; then
+            test "${{ needs.main-image.result }}" = "success" || {
+              echo "main-image did not succeed: ${{ needs.main-image.result }}" >&2
+              exit 1
+            }
+            test "${{ needs.community-id.result }}" = "success" || {
+              echo "community-id did not succeed: ${{ needs.community-id.result }}" >&2
+              exit 1
+            }
+          fi
+          if [ -n "$RULES_ARTIFACT" ]; then
+            test "${{ needs.rules-image.result }}" = "success" || {
+              echo "rules-image did not succeed: ${{ needs.rules-image.result }}" >&2
+              exit 1
+            }
+          fi
+          echo "Suricata QA gate passed."

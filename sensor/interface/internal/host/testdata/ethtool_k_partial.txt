@@ -1,0 +1,5 @@
+Features for mon0:
+rx-checksumming: on
+tx-checksumming: off [fixed]
+scatter-gather: off
+		tx-scatter-gather: off [fixed]

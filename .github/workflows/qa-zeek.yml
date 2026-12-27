@@ -1,0 +1,150 @@
+name: qa-zeek
+
+on:
+  workflow_call:
+    inputs:
+      image-artifact:
+        type: string
+        default: zeek-image
+      image-tag:
+        type: string
+        default: sensor-zeek:ci
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  static-contract:
+    name: Zeek static cluster and capture-loss contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Zeek configuration invariants
+        run: .qa/zeek-static-contract.sh
+
+  image-smoke:
+    name: Zeek cluster and capture-loss smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Zeek image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.image-artifact }}
+          path: ${{ runner.temp }}/zeek-artifact
+
+      - name: Load Zeek image
+        run: |
+          artifact_dir="$RUNNER_TEMP/zeek-artifact"
+          tar="$(find "$artifact_dir" -type f -name 'zeek-image.tar' | head -n 1)"
+          if [ -z "$tar" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no zeek-image.tar" >&2
+            find "$artifact_dir" -maxdepth 3 -type f -print >&2 || true
+            exit 1
+          fi
+          tag="$(find "$artifact_dir" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          if [ -z "$tag" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no image-tag.txt" >&2
+            exit 1
+          fi
+          expected="${{ inputs.image-tag }}"
+          if [ -n "$expected" ] && [ "$tag" != "$expected" ]; then
+            echo "ERROR: image-tag.txt contains '$tag', but the workflow input image-tag is '$expected'" >&2
+            exit 1
+          fi
+          docker load -i "$tar"
+          docker image inspect "$tag" >/dev/null
+          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Run Zeek smoke
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zeek-evidence"
+          sh sensor/docker/zeek/ci/smoke.sh "$ZEEK_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/zeek-evidence/smoke.log"
+          grep -Fq 'sensor-zeek smoke test passed' "$RUNNER_TEMP/zeek-evidence/smoke.log"
+
+      - name: Upload Zeek smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-zeek-smoke-evidence
+          path: ${{ runner.temp }}/zeek-evidence
+          if-no-files-found: ignore
+
+  community-id:
+    name: Zeek Community ID strict support set
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Zeek image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.image-artifact }}
+          path: ${{ runner.temp }}/zeek-artifact
+
+      - name: Load Zeek image
+        run: |
+          artifact_dir="$RUNNER_TEMP/zeek-artifact"
+          tar="$(find "$artifact_dir" -type f -name 'zeek-image.tar' | head -n 1)"
+          if [ -z "$tar" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no zeek-image.tar" >&2
+            find "$artifact_dir" -maxdepth 3 -type f -print >&2 || true
+            exit 1
+          fi
+          tag="$(find "$artifact_dir" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          if [ -z "$tag" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no image-tag.txt" >&2
+            exit 1
+          fi
+          expected="${{ inputs.image-tag }}"
+          if [ -n "$expected" ] && [ "$tag" != "$expected" ]; then
+            echo "ERROR: image-tag.txt contains '$tag', but the workflow input image-tag is '$expected'" >&2
+            exit 1
+          fi
+          docker load -i "$tar"
+          docker image inspect "$tag" >/dev/null
+          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Run Zeek Community ID checks
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zeek-evidence"
+          sh sensor/docker/zeek/ci/community-id/run.sh "$ZEEK_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/zeek-evidence/community-id.log"
+          grep -Fq 'community-id: passed' "$RUNNER_TEMP/zeek-evidence/community-id.log"
+
+      - name: Upload Community ID evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-zeek-community-id-evidence
+          path: ${{ runner.temp }}/zeek-evidence
+          if-no-files-found: ignore
+
+  gate:
+    name: Zeek QA gate
+    if: always()
+    needs:
+      - static-contract
+      - image-smoke
+      - community-id
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check upstream results
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "One or more Zeek QA jobs failed, were cancelled, or were skipped." >&2
+            exit 1
+          fi
+          echo "Zeek QA gate passed."

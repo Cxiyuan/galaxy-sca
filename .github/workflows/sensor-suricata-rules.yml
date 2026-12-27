@@ -1,0 +1,230 @@
+name: sensor-suricata-rules
+
+# Suricata 规则镜像：规则文件由维护者在本地下载、过滤并分类到
+# sensor/docker/suricata/payload/ 后提交。构建阶段只复制该目录，不联网下载
+# 规则、不运行 Python 分类、不合成聚合规则。运行时把规则集复制到挂载卷
+# （默认 /rules，可由 RULES_TARGET_DIR 覆盖）后退出，供主镜像挂载到
+# /var/lib/suricata/rules。规则更新只触发本工作流，不会重建主镜像。
+#
+# 本地更新命令：
+#   python3 sensor/docker/suricata/rules-image/update_payload.py
+on:
+  push:
+    branches: [main, initial-sensor-stack]
+    paths:
+      # 规则输入只触发规则镜像；主镜像 workflow 显式排除这些路径。
+      - "sensor/docker/suricata/payload/**"
+      - "sensor/docker/suricata/rules-image/**"
+      - ".github/workflows/sensor-suricata-rules.yml"
+      - ".github/workflows/qa-suricata.yml"
+      - ".qa/suricata-*.sh"
+  pull_request:
+    paths:
+      - "sensor/docker/suricata/payload/**"
+      - "sensor/docker/suricata/rules-image/**"
+      - ".github/workflows/sensor-suricata-rules.yml"
+      - ".github/workflows/qa-suricata.yml"
+      - ".qa/suricata-*.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sensor-suricata-rules-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: sensor-suricata-rules
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.image.outputs.ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compute image reference
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "ref=${REGISTRY}/${owner}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Read payload version
+        id: payload
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < sensor/docker/suricata/payload/RULESET_VERSION)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Generate image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.ref }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.payload.outputs.version }}
+            type=sha,format=short
+
+      # 构建阶段只 build + load，绝不 push；QA 通过后由 publish job 推送
+      # 同一个 QA 过的本地镜像 artifact，避免坏镜像先发布再报红。
+      - name: Build and load
+        uses: docker/build-push-action@v6
+        with:
+          context: sensor/docker/suricata
+          file: sensor/docker/suricata/rules-image/Dockerfile
+          push: false
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 规则更新会改变 build context 中的 payload，缓存只用于构建基础层。
+          cache-from: type=gha,scope=suricata-rules
+          cache-to: type=gha,mode=max,scope=suricata-rules
+
+      # build job 已在所有事件 load 镜像；这里只导出 QA artifact，不 push。
+      # qa-suricata.yml 的输入契约：artifact suricata-rules-image 内含
+      # suricata-rules-image.tar / .tag / .tar.sha256。
+      - name: Export rules image for QA
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          image="$(printf '%s\n' "$TAGS" | head -n 1)"
+          test -n "$image"
+          docker image inspect "$image" >/dev/null
+          artifact_tag="sensor-suricata-rules:ci-${GITHUB_SHA::12}"
+          docker tag "$image" "$artifact_tag"
+          artifact_dir="$RUNNER_TEMP/qa-artifacts/suricata-rules-image"
+          rm -rf "$artifact_dir"
+          mkdir -p "$artifact_dir"
+          docker save -o "$artifact_dir/suricata-rules-image.tar" "$artifact_tag"
+          printf '%s\n' "$artifact_tag" > "$artifact_dir/suricata-rules-image.tag"
+          (
+            cd "$artifact_dir"
+            sha256sum suricata-rules-image.tar > suricata-rules-image.tar.sha256
+          )
+          {
+            echo "### Suricata rules image for QA"
+            echo "- artifact: \`suricata-rules-image\`"
+            echo "- tag: \`$artifact_tag\`"
+            echo "- source: \`$image\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload rules image for QA
+        uses: actions/upload-artifact@v4
+        with:
+          name: suricata-rules-image
+          path: |
+            ${{ runner.temp }}/qa-artifacts/suricata-rules-image/suricata-rules-image.tar
+            ${{ runner.temp }}/qa-artifacts/suricata-rules-image/suricata-rules-image.tag
+            ${{ runner.temp }}/qa-artifacts/suricata-rules-image/suricata-rules-image.tar.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  qa:
+    name: Suricata QA gate
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/qa-suricata.yml
+    with:
+      main-artifact: ""
+      rules-artifact: suricata-rules-image
+
+  # QA 通过后才发布：加载 QA 实际消费的同一个 artifact，再推送到 GHCR。
+  # QA 失败时该 job 被 needs 阻断，坏镜像不会进入 registry。
+  publish:
+    name: Publish QA-approved Suricata rules image
+    if: github.event_name != 'pull_request'
+    needs: [build, qa]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download QA-approved image
+        uses: actions/download-artifact@v4
+        with:
+          name: suricata-rules-image
+          path: ${{ runner.temp }}/suricata-rules-publish
+
+      - name: Load QA-approved image
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/suricata-rules-publish"
+          tar="$(find "$dir" -type f -name 'suricata-rules-image.tar' | head -n 1)"
+          tag="$(find "$dir" -type f -name 'suricata-rules-image.tag' -exec cat {} \; | head -n 1)"
+          sha="$(find "$dir" -type f -name 'suricata-rules-image.tar.sha256' | head -n 1)"
+          test -n "$tar"
+          test -n "$tag"
+          test -n "$sha"
+          (cd "$(dirname "$tar")" && sha256sum -c "$(basename "$sha")")
+          docker load -i "$tar"
+          docker image inspect "$tag" >/dev/null
+          echo "LOCAL_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Read payload version
+        id: payload
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < sensor/docker/suricata/payload/RULESET_VERSION)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Generate publish tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.build.outputs.image_ref }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.payload.outputs.version }}
+            type=sha,format=short
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push QA-approved image
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          test -n "$LOCAL_TAG"
+          test -n "$TAGS"
+          # 先推不可变 tag，最后推 latest；即使发布中途被取消，latest
+          # 也不会先指向新镜像而留下不完整的 tag 集合。
+          latest=""
+          while IFS= read -r target; do
+            [ -n "$target" ] || continue
+            case "$target" in
+              */latest) latest="$target" ;;
+              *)
+                docker tag "$LOCAL_TAG" "$target"
+                docker push "$target"
+                ;;
+            esac
+          done <<< "$TAGS"
+          if [ -n "$latest" ]; then
+            docker tag "$LOCAL_TAG" "$latest"
+            docker push "$latest"
+          fi

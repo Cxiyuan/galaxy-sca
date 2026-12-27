@@ -1,0 +1,235 @@
+name: qa-go-control
+
+on:
+  workflow_call:
+    inputs:
+      collector-artifact:
+        type: string
+        default: galaxy-collector-linux-amd64
+      coverage-min:
+        type: number
+        default: 70
+      run-mutation:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GOLANGCI_LINT_VERSION: v2.16.0
+  GOLANGCI_LINT_SHA256: 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
+  GREMLINS_VERSION: v0.10.2
+  GREMLINS_SHA256: b026d1e147253575f2b61c9a17f19e358dab0d74c194680c67fc6803702a5f69
+
+jobs:
+  unit:
+    name: Go control-plane unit and race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: sensor
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
+
+      - name: Verify module files
+        run: go mod tidy -diff
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l interface internal)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./interface/... ./internal/...
+
+      - name: Test with race and coverage
+        run: go test -race -shuffle=on -count=1 -coverprofile=coverage.out -covermode=atomic ./interface/... ./internal/...
+
+      - name: Enforce coverage floor
+        env:
+          COVERAGE_MIN: ${{ inputs.coverage-min }}
+        run: |
+          coverage="$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/, "", $3); print $3}')"
+          if [ -z "$coverage" ]; then
+            echo "coverage total not found" >&2
+            exit 1
+          fi
+          awk -v c="$coverage" -v min="$COVERAGE_MIN" 'BEGIN {
+            if (c + 0 < min + 0) {
+              printf "coverage %.1f%% is below the %s%% floor\n", c, min
+              exit 1
+            }
+            printf "coverage %.1f%% >= %s%%\n", c, min
+          }'
+
+      - name: Upload coverage profile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-go-control-coverage
+          path: sensor/coverage.out
+          if-no-files-found: ignore
+
+  static-analysis:
+    name: Go control-plane static analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sensor
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
+
+      - name: Install golangci-lint
+        env:
+          VERSION: ${{ env.GOLANGCI_LINT_VERSION }}
+          SHA256: ${{ env.GOLANGCI_LINT_SHA256 }}
+        run: |
+          archive="golangci-lint-${VERSION#v}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/golangci/golangci-lint/releases/download/$VERSION/$archive"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/golangci-lint-${VERSION#v}-linux-amd64" >> "$GITHUB_PATH"
+
+      - name: golangci-lint (blocking)
+        run: golangci-lint run --config ../.qa/golangci.yml --timeout=5m ./interface/... ./internal/...
+
+      - name: errcheck (advisory)
+        continue-on-error: true
+        run: |
+          golangci-lint run --config ../.qa/golangci-errcheck.yml --timeout=5m ./interface/... ./internal/... \
+            2>&1 | tee "$GITHUB_STEP_SUMMARY" || true
+
+  binary-smoke:
+    name: Collector binary smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download collector artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.collector-artifact }}
+          path: ${{ runner.temp }}/collector-artifact
+
+      - name: Run collector smoke
+        env:
+          CFG_SOURCE: ${{ github.workspace }}/sensor/interface/deploy/collector.yaml.example
+        run: |
+          bin="$(find "$RUNNER_TEMP/collector-artifact" -type f -name 'galaxy-collector*' | head -n 1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          BIN="$bin" WORK="$RUNNER_TEMP/collector-smoke" .qa/collector-smoke.sh
+
+      - name: Upload collector evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-go-control-collector-smoke-evidence
+          path: ${{ runner.temp }}/collector-smoke/evidence
+          if-no-files-found: ignore
+
+  mutation:
+    name: Go control-plane mutation testing
+    if: ${{ inputs.run-mutation && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: sensor
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
+
+      - name: Install Gremlins
+        env:
+          VERSION: ${{ env.GREMLINS_VERSION }}
+          SHA256: ${{ env.GREMLINS_SHA256 }}
+        run: |
+          archive="gremlins_${VERSION#v}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/go-gremlins/gremlins/releases/download/$VERSION/$archive"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Check for changed Go files
+        id: changed
+        run: |
+          if [ -z "$(git diff --name-only "$BASE_SHA" HEAD -- 'interface/**' 'internal/**' '*.go')" ]; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Gremlins on changed lines
+        if: steps.changed.outputs.go == 'true'
+        run: |
+          gremlins unleash \
+            --diff "$BASE_SHA" \
+            --threshold-efficacy 50 \
+            --threshold-mutant-coverage 20 \
+            --workers 2 \
+            --fail-on=timed-out,errored \
+            --output gremlins.json \
+            ./interface/... ./internal/...
+
+      - name: Upload mutation report
+        if: always() && steps.changed.outputs.go == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-go-control-gremlins-report
+          path: sensor/gremlins.json
+          if-no-files-found: ignore
+
+  gate:
+    name: Go control-plane QA gate
+    if: always()
+    needs:
+      - unit
+      - static-analysis
+      - binary-smoke
+      - mutation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check upstream results
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
+            echo "One or more Go control-plane QA jobs failed or were cancelled." >&2
+            exit 1
+          fi
+          echo "Go control-plane QA gate passed; skipped optional jobs are allowed."

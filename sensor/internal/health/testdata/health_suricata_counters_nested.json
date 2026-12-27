@@ -1,0 +1,18 @@
+{
+  "return": "OK",
+  "message": {
+    "capture": {
+      "kernel_packets": 2000,
+      "kernel_drops": 0,
+      "errors": 1
+    },
+    "decoder": {
+      "afpacket": {
+        "trunc_pkt": 6
+      }
+    },
+    "tcp": {
+      "reassembly_gap": 7
+    }
+  }
+}

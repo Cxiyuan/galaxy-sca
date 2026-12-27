@@ -1,0 +1,12 @@
+id: shell-set-plus-e
+language: Bash
+severity: warning
+message: set +e disables failure propagation.
+note: Scope it to a single guarded command, or replace it with explicit status handling.
+files:
+  - "**/*.sh"
+ignores:
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  pattern: set +e

@@ -1,0 +1,16 @@
+id: go-empty-test
+snapshots:
+  "package sample\nfunc TestX(t *testing.T) {}\n":
+    labels:
+    - source: func TestX(t *testing.T) {}
+      style: primary
+      start: 15
+      end: 42
+    - source: TestX
+      style: secondary
+      start: 20
+      end: 25
+    - source: "{}"
+      style: secondary
+      start: 40
+      end: 42

@@ -1,0 +1,60 @@
+# Galaxy SCA collector configuration (reference defaults).
+#
+# The collector renders engine configuration and orchestrates the Zeek and
+# Suricata containers; the kernel AF_PACKET fanout groups perform the actual
+# per-engine packet delivery. Keep this file in sync with
+# internal/config.Default().
+version: 1
+
+sensor:
+  name: edge-01
+  monitor_interface: mon0
+  management_interface: mgmt0
+  mtu: 9000
+  promisc: true
+  disable_offloads: true
+
+capture:
+  workers: 4
+  memory_budget_pct: 50
+  bpf: ""
+  snaplen: 0
+  community_id: true
+  # Community ID seed (0..65535, default 0). Zeek and Suricata must use the
+  # same seed; changing it invalidates historical cross-engine joins.
+  community_id_seed: 0
+  defrag: true
+  fanout:
+    zeek_id: 2301
+    suricata_id: 5902
+  cpu:
+    management: [0, 1]
+    zeek: [2, 4, 6, 8]
+    suricata: [3, 5, 7, 9]
+  irq_cpus: [0, 1]
+
+engines:
+  zeek:
+    image: ghcr.io/cxiyuan/sensor-zeek:latest
+    buffer_size: 134217728
+  suricata:
+    image: ghcr.io/cxiyuan/sensor-suricata:latest
+    rules_image: ghcr.io/cxiyuan/sensor-suricata-rules:latest
+    ring_size: 65536
+    block_size: 32768
+    buffer_size: 32768
+    checksum_checks: kernel
+
+logs:
+  root: /var/log/galaxy-sca
+  zeek: /var/log/galaxy-sca/zeek
+  suricata: /var/log/galaxy-sca/suricata
+  state: /var/lib/galaxy-sca
+
+runtime:
+  engine: docker
+  project_name: galaxy-sca
+
+health:
+  capture_loss_warn_pct: 0.01
+  capture_loss_crit_pct: 0.1

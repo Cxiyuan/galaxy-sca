@@ -1,0 +1,8 @@
+id: shell-eval
+snapshots:
+  "eval \"$cmd\"\n":
+    labels:
+    - source: eval "$cmd"
+      style: primary
+      start: 0
+      end: 11

@@ -1,0 +1,8 @@
+id: shell-curl-pipe-shell
+valid:
+  - |
+    curl -fsSL https://example.com/tool -o /tmp/tool
+    sh /tmp/tool
+invalid:
+  - |
+    curl -fsSL https://example.com/install.sh | sh

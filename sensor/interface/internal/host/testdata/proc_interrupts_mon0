@@ -1,0 +1,8 @@
+           CPU0       CPU1       CPU2       CPU3
+ 40:      1000       2000          0          0   PCI-MSI 524288-edge      mon0-TxRx-0
+ 41:      1000       2000          0          0   PCI-MSI 524289-edge      mon0-TxRx-1
+ 42:       500        600          0          0   PCI-MSI 524290-edge      mgmt0-TxRx-0
+ 43:       100        200          0          0   PCI-MSI 524291-edge      veth-mon0
+ 44:         0          0       1000       2000   PCI-MSI 524292-edge      nvme0q0
+NMI:          1          2          3          4   Non-maskable interrupts
+LOC:       9000       8000       7000       6000   Local timer interrupts
