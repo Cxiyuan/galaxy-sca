@@ -109,7 +109,11 @@ RUN apt-get update \
         zlib1g \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /staging/ /
+# Debian 的 /var/run 是指向 /run 的符号链接，不能把 builder 的
+# /staging/var/run 目录直接覆盖到 final image。这里只复制安装到
+# /usr 与 /etc 的内容；/var/log|lib|run/suricata 在下方显式创建。
+COPY --from=builder /staging/usr/ /usr/
+COPY --from=builder /staging/etc/ /etc/
 
 # 自定义配置、入口脚本和规则热加载监视器。
 # 规则不再 COPY 进镜像：/var/lib/suricata/rules 由规则镜像同步到共享卷，
