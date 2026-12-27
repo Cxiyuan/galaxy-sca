@@ -1,0 +1,82 @@
+[
+  {
+    "proto": 58,
+    "saddr": "3ffe:507:0:1:200:86ff:fe05:80da",
+    "daddr": "3ffe:501:0:1001::2",
+    "sport": 128,
+    "dport": 129,
+    "communityid": "1:Xr8EigB//PTeANeNKGfNtnguDMk="
+  },
+  {
+    "proto": 58,
+    "saddr": "3ffe:501:0:1001::2",
+    "daddr": "3ffe:507:0:1:200:86ff:fe05:80da",
+    "sport": 129,
+    "dport": 128,
+    "communityid": "1:Xr8EigB//PTeANeNKGfNtnguDMk="
+  },
+  {
+    "proto": 1,
+    "saddr": "192.168.0.89",
+    "daddr": "192.168.0.1",
+    "sport": 8,
+    "dport": 0,
+    "communityid": "1:74KKiNOpA1hvMl0tMRCQHvkCexE="
+  },
+  {
+    "proto": 1,
+    "saddr": "192.168.0.1",
+    "daddr": "192.168.0.89",
+    "sport": 0,
+    "dport": 8,
+    "communityid": "1:74KKiNOpA1hvMl0tMRCQHvkCexE="
+  },
+  {
+    "proto": 6,
+    "saddr": "2001:470:e5bf:dead:4957:2174:e82c:4887",
+    "daddr": "2607:f8b0:400c:c03::1a",
+    "sport": 63943,
+    "dport": 25,
+    "communityid": "1:UVz1Ba+wjj2it2w76sgUoXp4Sqk="
+  },
+  {
+    "proto": 6,
+    "saddr": "2607:f8b0:400c:c03::1a",
+    "daddr": "2001:470:e5bf:dead:4957:2174:e82c:4887",
+    "sport": 25,
+    "dport": 63943,
+    "communityid": "1:UVz1Ba+wjj2it2w76sgUoXp4Sqk="
+  },
+  {
+    "proto": 6,
+    "saddr": "128.232.110.120",
+    "daddr": "66.35.250.204",
+    "sport": 34855,
+    "dport": 80,
+    "communityid": "1:uZNg8EfF5M99KLdQ6q/AIpt8Pyg="
+  },
+  {
+    "proto": 6,
+    "saddr": "66.35.250.204",
+    "daddr": "128.232.110.120",
+    "sport": 80,
+    "dport": 34855,
+    "communityid": "1:uZNg8EfF5M99KLdQ6q/AIpt8Pyg="
+  },
+  {
+    "proto": 17,
+    "saddr": "192.168.1.52",
+    "daddr": "8.8.8.8",
+    "sport": 54585,
+    "dport": 53,
+    "communityid": "1:N2GU2XALwcYv6kI2CKr+4Sjy3rA="
+  },
+  {
+    "proto": 17,
+    "saddr": "8.8.8.8",
+    "daddr": "192.168.1.52",
+    "sport": 53,
+    "dport": 54585,
+    "communityid": "1:N2GU2XALwcYv6kI2CKr+4Sjy3rA="
+  }
+]

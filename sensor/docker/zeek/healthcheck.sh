@@ -6,6 +6,9 @@ set -eu
 
 ZEEKCTL="${ZEEKCTL:-/usr/local/zeek/bin/zeekctl}"
 
+# zeekctl 的所有命令都通过 spool/lock 串行化。status 在锁被 cron 短暂占用时
+# 会等待（最多 30s），因此 Docker healthcheck 的 timeout 必须大于 30s；
+# 镜像默认设为 45s。这里不再自行重试，避免一次检查叠加多个 30s 等待。
 if ! status="$("$ZEEKCTL" status 2>&1)"; then
     printf '%s\n' "$status"
     exit 1

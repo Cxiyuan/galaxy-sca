@@ -43,7 +43,8 @@ RUN chmod 0755 /usr/local/bin/zeek-entrypoint.sh /usr/local/bin/zeek-healthcheck
 WORKDIR /var/log/zeek
 
 # 全部配置节点必须处于 running；集群未部署或节点掉线时 healthcheck 失败。
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+# timeout 必须大于 zeekctl 等待 spool/lock 的最长时间（30s）。
+HEALTHCHECK --interval=30s --timeout=45s --start-period=60s --retries=3 \
     CMD ["/usr/local/bin/zeek-healthcheck.sh"]
 
 ENTRYPOINT ["/usr/local/bin/zeek-entrypoint.sh"]
