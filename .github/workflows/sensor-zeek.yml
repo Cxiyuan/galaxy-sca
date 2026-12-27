@@ -44,8 +44,31 @@ jobs:
           cache-from: type=gha,scope=sensor-zeek
           cache-to: type=gha,mode=max,scope=sensor-zeek
 
-  publish:
+      - name: Export image for QA
+        run: |
+          mkdir -p dist
+          docker save sensor-zeek:ci -o dist/zeek-image.tar
+          printf '%s\n' "sensor-zeek:ci" > dist/image-tag.txt
+          ls -lh dist/zeek-image.tar dist/image-tag.txt
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeek-image
+          path: |
+            dist/zeek-image.tar
+            dist/image-tag.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  qa:
     needs: build
+    uses: ./.github/workflows/qa-zeek.yml
+    with:
+      image-artifact: zeek-image
+
+  publish:
+    needs: [build, qa]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
