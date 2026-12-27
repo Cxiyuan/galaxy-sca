@@ -46,27 +46,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          # Cache is enabled only after package-lock.json is committed.
+          cache: npm
+          cache-dependency-path: sensor/console/web/package-lock.json
 
       - name: Install web dependencies
         working-directory: sensor/console/web
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            echo "package-lock.json is not committed yet; bootstrapping with npm install."
-            npm install --no-audit --no-fund
-          fi
-
-      # Bootstrap artifact: commit this lockfile, then the step above uses
-      # npm ci automatically. This avoids requiring npm on a developer machine.
-      - name: Upload npm lockfile
-        if: hashFiles('sensor/console/web/package-lock.json') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: galaxy-console-package-lock
-          path: sensor/console/web/package-lock.json
-          retention-days: 14
+        run: npm ci --no-audit --no-fund
 
       - name: Build web console
         working-directory: sensor/console/web
