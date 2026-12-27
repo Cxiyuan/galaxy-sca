@@ -142,11 +142,13 @@ docker exec "$CONTAINER" sh -c 'test -L /var/log/zeek/current && ls -ld /var/log
 echo "== capture_loss.log TSV =="
 # capture-loss 的首次 measurement 在 worker 启动 60s 后，日志由 logger 节点
 # 写出；等待文件出现且非空，最多约 90 秒，不假定它即时存在。
-capture_log="$LOG_DIR/current/capture_loss.log"
+# LogDir/current 在容器内是指向 spool/logger-1 的绝对符号链接，宿主无法
+# 跟随该容器绝对路径；必须通过 docker exec 在容器内读取，不能 test -s 宿主路径。
+capture_log="/var/log/zeek/current/capture_loss.log"
 i=0
-while [ "$i" -lt 45 ] && [ ! -s "$capture_log" ]; do
+while [ "$i" -lt 45 ] && ! docker exec "$CONTAINER" test -s "$capture_log" 2>/dev/null; do
     if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" != "true" ]; then
-        echo "ERROR: container stopped while waiting for capture_loss.log" >&2
+        echo "ERROR: container stopped while waiting for $capture_log" >&2
         docker logs "$CONTAINER" 2>&1 || true
         exit 1
     fi
@@ -154,40 +156,40 @@ while [ "$i" -lt 45 ] && [ ! -s "$capture_log" ]; do
     i=$((i + 1))
 done
 
-if [ ! -s "$capture_log" ]; then
+if ! docker exec "$CONTAINER" test -s "$capture_log"; then
     echo "ERROR: $capture_log missing or empty after ~90s" >&2
     ls -l "$LOG_DIR/current" 2>&1 || true
     docker logs "$CONTAINER" 2>&1 | tail -n 50 || true
     docker exec "$CONTAINER" /usr/local/zeek/bin/zeekctl status 2>&1 || true
     exit 1
 fi
-if [ ! -r "$capture_log" ]; then
-    echo "ERROR: $capture_log is not readable by the CI user" >&2
-    ls -l "$capture_log" 2>&1 || true
+if ! docker exec "$CONTAINER" test -r "$capture_log"; then
+    echo "ERROR: $capture_log is not readable inside the container" >&2
+    docker exec "$CONTAINER" ls -l "$capture_log" 2>&1 || true
     exit 1
 fi
 
 # per-filter use_json=F 失效时 json-logs 会把该流写成 JSON：没有 TSV 头，
 # 首行/数据行以 '{' 开头。先单独判定，给出明确诊断。
-if grep -Eq '^\{' "$capture_log"; then
+if docker exec "$CONTAINER" grep -Eq '^\{' "$capture_log"; then
     echo "ERROR: capture_loss.log contains JSON lines, expected TSV" >&2
-    head -n 10 "$capture_log" >&2 || true
+    docker exec "$CONTAINER" head -n 10 "$capture_log" >&2 || true
     exit 1
 fi
 
-first_line="$(head -n 1 "$capture_log")"
+first_line="$(docker exec "$CONTAINER" head -n 1 "$capture_log")"
 case "$first_line" in
     '#separator '*) ;;
     *)
         echo "ERROR: capture_loss.log first line is not a '#separator ' directive" >&2
         printf 'first line: %s\n' "$first_line" >&2
-        head -n 10 "$capture_log" >&2 || true
+        docker exec "$CONTAINER" head -n 10 "$capture_log" >&2 || true
         exit 1
         ;;
 esac
-if ! grep -q '^#fields' "$capture_log"; then
+if ! docker exec "$CONTAINER" grep -q '^#fields' "$capture_log"; then
     echo "ERROR: capture_loss.log has no '#fields' header line" >&2
-    head -n 10 "$capture_log" >&2 || true
+    docker exec "$CONTAINER" head -n 10 "$capture_log" >&2 || true
     exit 1
 fi
 echo "ok: capture_loss.log is TSV"
