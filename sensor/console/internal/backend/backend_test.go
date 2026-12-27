@@ -89,7 +89,7 @@ func TestValidateRejectsUnknownFieldWithoutLeakingTempPath(t *testing.T) {
 	}
 }
 
-func TestValidateReportsSchemaAndRenderErrors(t *testing.T) {
+func TestValidateReportsSchemaErrors(t *testing.T) {
 	be := New(Options{ConfigPath: filepath.Join(t.TempDir(), "collector.yaml")})
 
 	badMTU := config.Default()
@@ -108,8 +108,11 @@ func TestValidateReportsSchemaAndRenderErrors(t *testing.T) {
 	if validation.Valid {
 		t.Fatal("multi-line monitor interface was accepted")
 	}
-	if validation.Error != "configuration could not be rendered" {
-		t.Fatalf("error = %q, want render error", validation.Error)
+	if validation.Error != "configuration is invalid" {
+		t.Fatalf("error = %q, want schema error", validation.Error)
+	}
+	if !strings.Contains(validation.Message(), "sensor.monitor_interface") {
+		t.Fatalf("message does not name sensor.monitor_interface: %q", validation.Message())
 	}
 
 	infinite := config.Default()
@@ -120,6 +123,23 @@ func TestValidateReportsSchemaAndRenderErrors(t *testing.T) {
 	}
 	if !strings.Contains(validation.Message(), "finite") {
 		t.Fatalf("message = %q, want finite-number error", validation.Message())
+	}
+}
+
+func TestValidateReportsRenderErrors(t *testing.T) {
+	be := New(Options{ConfigPath: filepath.Join(t.TempDir(), "collector.yaml")})
+
+	badBPF := config.Default()
+	badBPF.Capture.BPF = "tcp\nport 80"
+	validation := be.Validate(marshalConfig(t, badBPF))
+	if validation.Valid {
+		t.Fatal("multi-line BPF was accepted")
+	}
+	if validation.Error != "configuration could not be rendered" {
+		t.Fatalf("error = %q, want render error", validation.Error)
+	}
+	if !strings.Contains(validation.Message(), "capture.bpf") {
+		t.Fatalf("message does not name capture.bpf: %q", validation.Message())
 	}
 }
 
