@@ -20,6 +20,17 @@ chmod 0640 "$CFG"
 cleanup_binary() {
   local status=$?
   console_qa_copy_evidence binary
+  for name in version help file empty-listen empty-config missing-token bogus index.html assets; do
+    if [ -f "$WORK/$name" ]; then
+      cp "$WORK/$name" "$EVIDENCE/$name" 2>/dev/null || true
+    fi
+  done
+  if [ -f "$WORK/asset.body" ]; then
+    cp "$WORK/asset.body" "$EVIDENCE/asset.body" 2>/dev/null || true
+  fi
+  if [ -f "$WORK/asset.headers" ]; then
+    cp "$WORK/asset.headers" "$EVIDENCE/asset.headers" 2>/dev/null || true
+  fi
   console_qa_cleanup
   exit "$status"
 }

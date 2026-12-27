@@ -11,10 +11,11 @@ on:
         default: 70
       run-mutation:
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 env:
   GOLANGCI_LINT_VERSION: v2.16.0

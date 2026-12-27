@@ -74,6 +74,11 @@ console_qa_assert_code "$code" 200 "GET /"
 console_qa_assert_contains 'id="root"' "$BODY" "embedded frontend index"
 assert_header "Cache-Control" 'no-cache' "index cache-control"
 assert_header "Content-Security-Policy" "default-src 'self'" "CSP present on index"
+assert_header "X-Content-Type-Options" 'nosniff' "nosniff present on index"
+assert_header "X-Frame-Options" 'DENY' "frame denial present on index"
+assert_header "Referrer-Policy" 'no-referrer' "referrer policy present on index"
+assert_header "Permissions-Policy" 'camera=\(\), microphone=\(\), geolocation=\(\)' "permissions policy present on index"
+assert_header "Cross-Origin-Opener-Policy" 'same-origin' "opener policy present on index"
 
 code=$(console_qa_http GET /runtime "" "")
 console_qa_assert_code "$code" 200 "GET /runtime SPA fallback"
@@ -234,6 +239,7 @@ console_qa_assert_code "$code" 422 "reject multi-document save"
 test "$(console_qa_sha256 "$CFG")" = "$hash_before"
 test "$(console_qa_sha256 "$CFG.bak")" = "$bak_before"
 
+save_pids=()
 for index in $(seq 1 8); do
   sed "s/name: edge-01/name: ci-$index/" "$ORIG" >"$WORK/conc-$index.yaml"
   console_qa_yaml_json "$WORK/conc-$index.yaml" "$WORK/conc-$index.json"
@@ -241,8 +247,11 @@ for index in $(seq 1 8); do
     code=$(console_qa_http PUT /api/v1/config "$TOKEN" "$WORK/conc-$index.json" "$WORK/conc-$index.body" "$WORK/conc-$index.headers")
     printf '%s\n' "$code" >"$WORK/conc-$index.code"
   ) &
+  save_pids+=("$!")
 done
-wait
+for pid in "${save_pids[@]}"; do
+  wait "$pid" || true
+done
 
 for index in $(seq 1 8); do
   code=$(cat "$WORK/conc-$index.code")
@@ -299,5 +308,27 @@ for query in 'service=bad' 'service=zeek&tail=0' 'service=zeek&tail=10001' 'serv
   console_qa_assert_code "$code" 400 "invalid logs query: $query"
   console_qa_assert_json '.error.code == "invalid_parameter"' "invalid logs error: $query"
 done
+
+echo "== invalid configuration error paths =="
+console_qa_stop
+MISSING_CFG="$WORK/missing-config.yaml"
+rm -f "$MISSING_CFG"
+console_qa_start "$BIN" "$MISSING_CFG" --read-only --collector-bin "$WORK/missing-collector"
+
+code=$(console_qa_http GET /api/v1/status "$TOKEN" "")
+console_qa_assert_code "$code" 200 "status with missing config"
+console_qa_assert_json '.report == null and (.error | length > 0)' "missing config status error"
+
+code=$(console_qa_http GET /api/v1/containers "$TOKEN" "")
+console_qa_assert_code "$code" 200 "containers with missing config"
+console_qa_assert_json '.containers == null and (.error | length > 0)' "missing config containers error"
+
+code=$(console_qa_http GET '/api/v1/logs?service=zeek&tail=10' "$TOKEN" "")
+console_qa_assert_code "$code" 200 "logs with missing config"
+console_qa_assert_json '.error | length > 0' "missing config logs error"
+
+code=$(console_qa_http GET /api/v1/overview "$TOKEN" "")
+console_qa_assert_code "$code" 200 "overview with missing config"
+console_qa_assert_json '.config_valid == false and .status == null and (.status_error | length > 0) and (.containers_error | length > 0)' "missing config overview"
 
 echo "API smoke passed"

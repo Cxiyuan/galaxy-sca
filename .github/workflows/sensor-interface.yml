@@ -8,6 +8,10 @@ on:
       - "sensor/go.sum"
       - "sensor/internal/**"
       - "sensor/interface/**"
+      - ".github/workflows/qa-go-control.yml"
+      - ".qa/collector-smoke.sh"
+      - ".qa/golangci.yml"
+      - ".qa/golangci-errcheck.yml"
       - ".github/workflows/sensor-interface.yml"
   pull_request:
     paths:
@@ -15,6 +19,10 @@ on:
       - "sensor/go.sum"
       - "sensor/internal/**"
       - "sensor/interface/**"
+      - ".github/workflows/qa-go-control.yml"
+      - ".qa/collector-smoke.sh"
+      - ".qa/golangci.yml"
+      - ".qa/golangci-errcheck.yml"
       - ".github/workflows/sensor-interface.yml"
   workflow_dispatch:
 

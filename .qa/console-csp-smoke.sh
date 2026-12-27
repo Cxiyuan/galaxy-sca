@@ -52,7 +52,7 @@ code=$(console_qa_http GET / "$TOKEN" "" "$WORK/index.html" "$WORK/headers")
 console_qa_assert_code "$code" 200 "CSP index request"
 console_qa_assert_contains 'id="root"' "$WORK/index.html" "CSP index root"
 
-python3 - "$WORK/headers" "$WORK/csp-header.txt" <<'PY'
+python3 - "$WORK/headers" >"$WORK/csp-header.txt" <<'PY'
 import sys
 
 headers = open(sys.argv[1], encoding="latin-1").read().splitlines()

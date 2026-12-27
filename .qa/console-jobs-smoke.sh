@@ -88,17 +88,17 @@ console_qa_assert_code "$code" 202 "start render"
 render_id=$(jq -r '.job.id' "$BODY")
 test -n "$render_id"
 console_qa_wait_job "$render_id" "$WORK/render-detail.json" "$WORK/render-detail.headers"
-console_qa_assert_json '.job.status == "failed" and .job.exit_code == 7 and (.job.error | length > 0)' "render failure"
-console_qa_assert_json '.job.output | contains("render stdout") and contains("render stderr")' "render merged output"
+console_qa_assert_json '.job.status == "failed" and .job.exit_code == 7 and (.job.error | length > 0)' "render failure" "$WORK/render-detail.json"
+console_qa_assert_json '.job.output | contains("render stdout") and contains("render stderr")' "render merged output" "$WORK/render-detail.json"
 
 code=$(console_qa_http POST /api/v1/jobs "$TOKEN" "$WORK/rules.json")
 console_qa_assert_code "$code" 202 "start rules"
 rules_id=$(jq -r '.job.id' "$BODY")
 test -n "$rules_id"
 console_qa_wait_job "$rules_id" "$WORK/rules-detail.json" "$WORK/rules-detail.headers"
-console_qa_assert_json '.job.status == "succeeded"' "rules status"
-console_qa_assert_json '(.job.output | utf8bytelength) <= 1048576' "rules output cap"
-console_qa_assert_json '.job.output | contains("[output truncated]")' "rules truncation marker"
+console_qa_assert_json '.job.status == "succeeded"' "rules status" "$WORK/rules-detail.json"
+console_qa_assert_json '(.job.output | utf8bytelength) <= 1048576' "rules output cap" "$WORK/rules-detail.json"
+console_qa_assert_json '.job.output | contains("[output truncated]")' "rules truncation marker" "$WORK/rules-detail.json"
 
 code=$(console_qa_http GET /api/v1/jobs "$TOKEN" "")
 console_qa_assert_code "$code" 200 "list after jobs"
