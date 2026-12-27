@@ -199,12 +199,11 @@ func (s *Server) removeConn(c net.Conn) {
 
 func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	var (
-		lastSeq       uint64
-		writeSeq      uint64
-		session       *bodySession
-		sessionCtx    context.Context
-		sessionCancel context.CancelFunc
-		bodyID        string
+		lastSeq         uint64
+		writeSeq        uint64
+		session         *bodySession
+		sessionDeadline time.Time
+		bodyID          string
 	)
 
 	cleanup := func() {
@@ -213,10 +212,6 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			session.Abort(abortCtx)
 			abortCancel()
 			session = nil
-		}
-		if sessionCancel != nil {
-			sessionCancel()
-			sessionCancel = nil
 		}
 	}
 	defer cleanup()
@@ -315,7 +310,10 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				sendAbort(meta.BodyID, "bad_object_key", err)
 				return
 			}
-			sessionCtx, sessionCancel = context.WithTimeout(ctx, s.cfg.BodyTimeout)
+			sessionDeadline = time.Time{}
+			if s.cfg.BodyTimeout > 0 {
+				sessionDeadline = time.Now().Add(s.cfg.BodyTimeout)
+			}
 			session = newBodySession(meta, key, s.client, SessionConfig{
 				PartSize:       s.cfg.PartSize,
 				MaxBodyBytes:   s.cfg.MaxBodyBytes,
@@ -341,18 +339,17 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				sendAbort(frame.BodyID, "bad_chunk", err)
 				return
 			}
-			if err := session.Write(sessionCtx, offset, data); err != nil {
+			writeCtx, cancel := bodyContext(ctx, sessionDeadline)
+			err = session.Write(writeCtx, offset, data)
+			cancel()
+			if err != nil {
 				reason := "write_failed"
 				if errors.Is(err, errBodyTooLarge) {
 					reason = "oversize"
 				}
 				sendAbort(frame.BodyID, reason, err)
-				session.Abort(sessionCtx)
+				session.Abort(ctx)
 				session = nil
-				if sessionCancel != nil {
-					sessionCancel()
-					sessionCancel = nil
-				}
 				return
 			}
 
@@ -371,7 +368,9 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				return
 			}
 
-			res := session.Finish(sessionCtx, end)
+			finishCtx, cancel := bodyContext(ctx, sessionDeadline)
+			res := session.Finish(finishCtx, end)
+			cancel()
 			ack := Ack{
 				BodyID:         bodyID,
 				Status:         res.Status,
@@ -393,10 +392,6 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				Warnings:       res.Warnings,
 			}
 			session = nil
-			if sessionCancel != nil {
-				sessionCancel()
-				sessionCancel = nil
-			}
 			bodyID = ""
 			if err := send(FrameAck, ack.BodyID, ack); err != nil {
 				return
@@ -420,12 +415,10 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				return
 			}
 			if session != nil && (ab.BodyID == "" || ab.BodyID == bodyID) {
-				session.Abort(sessionCtx)
+				abortCtx, cancel := bodyContext(ctx, sessionDeadline)
+				session.Abort(abortCtx)
+				cancel()
 				session = nil
-				if sessionCancel != nil {
-					sessionCancel()
-					sessionCancel = nil
-				}
 				bodyID = ""
 			}
 
@@ -446,6 +439,13 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 	}
+}
+
+func bodyContext(parent context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	if deadline.IsZero() {
+		return parent, func() {}
+	}
+	return context.WithDeadline(parent, deadline)
 }
 
 func bodyStartTime(ts float64) (time.Time, error) {
