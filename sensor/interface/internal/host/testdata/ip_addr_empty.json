@@ -1,0 +1,12 @@
+[
+  {
+    "ifindex": 12,
+    "ifname": "mon0",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "PROMISC", "LOWER_UP"],
+    "mtu": 9000,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "02:00:00:00:00:01",
+    "addr_info": []
+  }
+]

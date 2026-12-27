@@ -1,0 +1,12 @@
+[
+  {
+    "dst": "default",
+    "gateway": "192.0.2.254",
+    "dev": "mon0",
+    "flags": [],
+    "metric": 100,
+    "protocol": "static",
+    "scope": "global",
+    "type": "unicast"
+  }
+]

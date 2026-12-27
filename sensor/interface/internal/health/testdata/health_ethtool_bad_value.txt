@@ -1,0 +1,4 @@
+NIC statistics:
+     rx_dropped: 2
+     rx_missed_errors: not-a-number
+     rx_over_errors: 0x10
