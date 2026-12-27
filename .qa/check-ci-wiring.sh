@@ -80,6 +80,39 @@ require_line .github/workflows/sensor-suricata-rules.yml \
   "name: suricata-rules-image" \
   "Suricata rules artifact name changed"
 
+echo "== module test scope =="
+require_line .github/workflows/sensor-interface.yml \
+  "go test ./interface/... ./internal/..." \
+  "collector build must test interface + shared internal packages"
+require_line .github/workflows/qa-go-control.yml \
+  "go test -race -shuffle=on -count=1 -coverprofile=coverage.out -covermode=atomic ./interface/... ./internal/..." \
+  "qa-go-control must test interface + shared internal packages"
+require_line .github/workflows/sensor-console.yml \
+  "go test ./console/..." \
+  "console build must test console packages"
+require_line .github/workflows/qa-sensor-manager.yml \
+  "go test -race -shuffle=on -count=1 -coverprofile=coverage.out -covermode=atomic ./console/..." \
+  "qa-sensor-manager must test console packages"
+
+echo "== module files and lockfiles are reproducible =="
+for file in \
+  sensor/console/web/package-lock.json \
+  .qa/console-e2e/package-lock.json; do
+  git ls-files --error-unmatch "$file" >/dev/null 2>&1 \
+    || fail "$file must be tracked"
+done
+for file in sensor-interface.yml sensor-console.yml; do
+  require_line ".github/workflows/$file" \
+    "git diff --exit-code -- go.mod go.sum" \
+    "$file must verify go.mod/go.sum"
+done
+require_line .github/workflows/sensor-console.yml \
+  "npm ci --no-audit --no-fund" \
+  "sensor-console must use npm ci"
+require_line .github/workflows/qa-sensor-manager.yml \
+  "npm ci --no-audit --no-fund" \
+  "qa-sensor-manager must use npm ci for its Playwright harness"
+
 echo "== QA must gate publication =="
 require_regex .github/workflows/sensor-zeek.yml \
   '^[[:space:]]*needs:[[:space:]]*\[build, qa\]' \
@@ -101,5 +134,46 @@ done
 require_line .github/workflows/qa-static.yml \
   "pull_request:" \
   "qa-static must run on pull_request"
+
+echo "== QA workflows do not build or publish products =="
+for file in qa-go-control.yml qa-sensor-manager.yml qa-zeek.yml qa-suricata.yml; do
+  if grep -Eq '^[[:space:]]*(go build|docker build|docker push|npm run build)' \
+      ".github/workflows/$file"; then
+    fail "$file must not build or publish product artifacts"
+  fi
+  if grep -Eq '^[[:space:]]*publish:' ".github/workflows/$file"; then
+    fail "$file must not contain a publish job"
+  fi
+done
+
+echo "== QA artifacts use the qa- namespace =="
+python3 - <<'PY'
+import pathlib
+import re
+import sys
+
+bad = []
+for name in (
+    "qa-go-control.yml",
+    "qa-sensor-manager.yml",
+    "qa-zeek.yml",
+    "qa-suricata.yml",
+):
+    text = pathlib.Path(".github/workflows", name).read_text(encoding="utf-8")
+    for match in re.finditer(
+        r"uses:\s*actions/upload-artifact@v4(.*?)(?=\n\s*-\s+name:|\Z)",
+        text,
+        re.S,
+    ):
+        block = match.group(1)
+        artifact = re.search(r"^\s*name:\s*(\S+)", block, re.M)
+        if not artifact or not artifact.group(1).startswith("qa-"):
+            bad.append(f"{name}: {artifact.group(1) if artifact else '<missing>'}")
+
+if bad:
+    for item in bad:
+        print(f"FAIL: QA artifact is not in the qa- namespace: {item}", file=sys.stderr)
+    raise SystemExit(1)
+PY
 
 echo "ci wiring contract passed"

@@ -19,15 +19,15 @@ release binary or frontend.
 
 | Job | Fixture / input | Command | Expected evidence |
 |---|---|---|---|
-| `unit` | module checkout | `go test -race -shuffle=on -count=1 ./console/...` | `console-coverage` |
+| `unit` | module checkout | `go test -race -shuffle=on -count=1 ./console/...` | `qa-sensor-manager-coverage` |
 | `static-analysis` | module checkout | blocking `golangci-lint run ./console/...` | job log; errcheck advisory |
-| `console-api` | console binary, `collector.yaml.example`, missing collector | `.qa/console-api-smoke.sh` | `console-api-evidence` |
-| `console-jobs` | console binary, `.qa/fake-collector.sh` | `.qa/console-jobs-smoke.sh` | `console-jobs-evidence` |
-| `console-binary` | console binary, CI dist embedded | `.qa/console-binary-smoke.sh` | `console-binary-evidence` |
-| `console-shutdown` | console binary | `.qa/console-shutdown-smoke.sh` | `console-shutdown-evidence` |
+| `console-api` | console binary, `collector.yaml.example`, missing collector | `.qa/console-api-smoke.sh` | `qa-sensor-manager-api-evidence` |
+| `console-jobs` | console binary, `.qa/fake-collector.sh` | `.qa/console-jobs-smoke.sh` | `qa-sensor-manager-jobs-evidence` |
+| `console-binary` | console binary, CI dist embedded | `.qa/console-binary-smoke.sh` | `qa-sensor-manager-binary-evidence` |
+| `console-shutdown` | console binary | `.qa/console-shutdown-smoke.sh` | `qa-sensor-manager-shutdown-evidence` |
 | `console-csp` | console binary, web dist, Playwright | `.qa/console-csp-smoke.sh` | CSP evidence, HTML report, `test-results` |
 | `console-e2e` | web dist, `preview/mock_server.py`, Playwright | `.qa/console-e2e/run-e2e.sh` | E2E evidence, HTML report, `test-results` |
-| `deploy-check` | systemd unit/env, compose files | `.qa/console-deploy-check.sh` | `console-deploy-evidence` |
+| `deploy-check` | systemd unit/env, compose files | `.qa/console-deploy-check.sh` | `qa-sensor-manager-deploy-evidence` |
 | `gate` | all above | result aggregation | failure/cancelled/skipped blocks |
 
 ## API assertions

@@ -80,7 +80,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: go-control-coverage
+          name: qa-go-control-coverage
           path: sensor/coverage.out
           if-no-files-found: ignore
 
@@ -149,7 +149,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: collector-smoke-evidence
+          name: qa-go-control-collector-smoke-evidence
           path: ${{ runner.temp }}/collector-smoke/evidence
           if-no-files-found: ignore
 
@@ -212,7 +212,7 @@ jobs:
         if: always() && steps.changed.outputs.go == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: gremlins-report
+          name: qa-go-control-gremlins-report
           path: sensor/gremlins.json
           if-no-files-found: ignore
 
