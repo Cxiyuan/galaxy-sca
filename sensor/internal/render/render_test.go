@@ -292,7 +292,7 @@ func TestCommunityIDSeedRendering(t *testing.T) {
 					loadIdx, seedIdx, base64Idx, local)
 			}
 			// The seed redef must follow the script load and precede do_base64.
-			if !(loadIdx < seedIdx && seedIdx < base64Idx) {
+			if loadIdx >= seedIdx || seedIdx >= base64Idx {
 				t.Errorf("local.zeek community-id lines are out of order:\n%s", local)
 			}
 
