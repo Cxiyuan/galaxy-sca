@@ -1,0 +1,121 @@
+name: sensor-console
+
+on:
+  push:
+    branches: [main, initial-sensor-stack]
+    paths:
+      - "sensor/console/**"
+      - "sensor/internal/**"
+      - "sensor/go.mod"
+      - "sensor/go.sum"
+      - ".github/workflows/sensor-console.yml"
+  pull_request:
+    paths:
+      - "sensor/console/**"
+      - "sensor/internal/**"
+      - "sensor/go.mod"
+      - "sensor/go.sum"
+      - ".github/workflows/sensor-console.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sensor-console-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: sensor
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          # Cache is enabled only after package-lock.json is committed.
+
+      - name: Install web dependencies
+        working-directory: sensor/console/web
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            echo "package-lock.json is not committed yet; bootstrapping with npm install."
+            npm install --no-audit --no-fund
+          fi
+
+      # Bootstrap artifact: commit this lockfile, then the step above uses
+      # npm ci automatically. This avoids requiring npm on a developer machine.
+      - name: Upload npm lockfile
+        if: hashFiles('sensor/console/web/package-lock.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: galaxy-console-package-lock
+          path: sensor/console/web/package-lock.json
+          retention-days: 14
+
+      - name: Build web console
+        working-directory: sensor/console/web
+        run: npm run build
+
+      - name: Verify web console build
+        working-directory: sensor/console/web
+        run: test -f dist/index.html
+
+      # Publish the CI-built SPA for QA browser tests and local preview.
+      - name: Upload web console dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: galaxy-console-web-dist
+          path: sensor/console/web/dist
+          if-no-files-found: error
+          retention-days: 14
+
+      # The Go checks below run after the web build so console/web's go:embed
+      # picks up real dist assets instead of the placeholder .gitkeep.
+      - name: Verify formatting
+        run: |
+          unformatted="$(gofmt -l console/cmd console/internal console/web/embed.go)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./console/...
+
+      - name: Test
+        run: go test ./console/...
+
+      - name: Build console linux/amd64
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${GITHUB_SHA::12}" \
+            -o galaxy-console ./console/cmd/galaxy-console
+
+      - name: Upload console binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: galaxy-console-linux-amd64
+          path: sensor/galaxy-console
+          if-no-files-found: error
+          retention-days: 14

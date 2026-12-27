@@ -1,0 +1,63 @@
+[Unit]
+Description=Galaxy SCA console (galaxy-console web UI)
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+
+# The console drives galaxy-collector for host-level actions. prepare rewrites
+# the monitor NIC, IRQ affinity, sysctls and directories, so this service must
+# run as root, like the collector. Mitigate by keeping it bound to loopback
+# (127.0.0.1:8080) and publishing it only through a TLS reverse proxy.
+#
+# Install:
+#   install -m 0755 galaxy-console /usr/local/bin/galaxy-console
+#   install -m 0644 galaxy-console.service /etc/systemd/system/
+#   install -d -m 0755 /etc/galaxy-sca /var/lib/galaxy-sca /var/log/galaxy-sca
+#   install -m 0600 galaxy-console.env.example /etc/galaxy-sca/console.env
+#   systemctl daemon-reload && systemctl enable --now galaxy-console
+
+# Holds GALAXY_CONSOLE_TOKEN; mode 0600, root:root. The leading "-" keeps the
+# unit valid when the file is absent (the console then prints a one-run token
+# to the journal).
+EnvironmentFile=-/etc/galaxy-sca/console.env
+
+# Keep the docker CLI's per-user config out of /root, which ProtectHome hides.
+Environment=HOME=/var/lib/galaxy-sca
+
+# galaxy-collector resolves ip, ethtool, sysctl, docker and compose through
+# PATH; pin the standard sbin/bin search path for systemd services.
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+ExecStart=/usr/local/bin/galaxy-console --listen 127.0.0.1:8080 --config /etc/galaxy-sca/collector.yaml --collector-bin /usr/local/bin/galaxy-collector
+Restart=on-failure
+RestartSec=5s
+
+# Hardening. ProtectSystem=full only makes /usr, /boot and /etc read-only;
+# ReadWritePaths gives the config directory back for PUT /api/v1/config and
+# its .bak file, and /etc/sysctl.d for the collector prepare action. State,
+# rendered artifacts and logs live under /var and stay writable.
+# ProtectKernelTunables is intentionally NOT enabled: the collector prepare
+# action writes sysctls and /proc/irq affinity. Capabilities are left untouched
+# for the same reason (ip link, ethtool, IRQ affinity).
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=full
+ReadWritePaths=-/etc/galaxy-sca -/etc/sysctl.d -/var/lib/galaxy-sca -/var/log/galaxy-sca
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# docker CLI uses /var/run/docker.sock (AF_UNIX), the panel serves HTTP
+# (AF_INET/AF_INET6) and ip/ethtool talk netlink.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

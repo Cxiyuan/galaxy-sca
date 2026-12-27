@@ -16,9 +16,13 @@ sensor:
 
 capture:
   workers: 4
+  memory_budget_pct: 50
   bpf: ""
   snaplen: 0
   community_id: true
+  # Community ID seed (0..65535, default 0). Zeek and Suricata must use the
+  # same seed; changing it invalidates historical cross-engine joins.
+  community_id_seed: 0
   defrag: true
   fanout:
     zeek_id: 2301

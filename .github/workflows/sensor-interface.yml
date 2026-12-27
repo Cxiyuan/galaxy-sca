@@ -2,12 +2,18 @@ name: sensor-interface
 
 on:
   push:
-    branches: [main]
+    branches: [main, initial-sensor-stack]
     paths:
+      - "sensor/go.mod"
+      - "sensor/go.sum"
+      - "sensor/internal/**"
       - "sensor/interface/**"
       - ".github/workflows/sensor-interface.yml"
   pull_request:
     paths:
+      - "sensor/go.mod"
+      - "sensor/go.sum"
+      - "sensor/internal/**"
       - "sensor/interface/**"
       - ".github/workflows/sensor-interface.yml"
   workflow_dispatch:
@@ -21,7 +27,7 @@ concurrency:
 
 defaults:
   run:
-    working-directory: sensor/interface
+    working-directory: sensor
 
 jobs:
   test:
@@ -33,17 +39,17 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: sensor/interface/go.mod
-          cache-dependency-path: sensor/interface/go.sum
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
 
       - name: Verify modules
         run: |
           go mod tidy
-          git diff --exit-code -- go.mod
+          git diff --exit-code -- go.mod go.sum
 
       - name: Verify formatting
         run: |
-          unformatted="$(gofmt -l .)"
+          unformatted="$(gofmt -l interface internal)"
           if [ -n "$unformatted" ]; then
             echo "gofmt required for:"
             echo "$unformatted"
@@ -51,14 +57,14 @@ jobs:
           fi
 
       - name: Vet
-        run: go vet ./...
+        run: go vet ./interface/... ./internal/...
 
       - name: Test
-        run: go test ./...
+        run: go test ./interface/... ./internal/...
 
       - name: Check rendered shell scripts
         run: |
-          find . -path '*/testdata/*' -name '*.sh' -print0 |
+          find interface internal -path '*/testdata/*' -name '*.sh' -print0 |
           while IFS= read -r -d '' file; do
             echo "sh -n $file"
             sh -n "$file"
@@ -68,8 +74,9 @@ jobs:
         run: |
           docker compose -f internal/runtime/testdata/golden/default-compose.yaml config -q
           docker compose -f internal/runtime/testdata/golden/custom-compose.yaml config -q
+          docker compose -f interface/deploy/docker-compose.yaml config -q
 
-      - name: Build linux/amd64
+      - name: Build collector linux/amd64
         env:
           CGO_ENABLED: "0"
           GOOS: linux
@@ -77,12 +84,12 @@ jobs:
         run: |
           go build -trimpath \
             -ldflags "-s -w -X main.version=${GITHUB_SHA::12}" \
-            -o galaxy-collector ./cmd/galaxy-collector
+            -o galaxy-collector ./interface/cmd/galaxy-collector
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
           name: galaxy-collector-linux-amd64
-          path: sensor/interface/galaxy-collector
+          path: sensor/galaxy-collector
           if-no-files-found: error
           retention-days: 14

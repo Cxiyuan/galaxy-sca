@@ -2,14 +2,19 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/execx"
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/model"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/execx"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/model"
 )
 
-func prepareLink(ctx context.Context, cfg *model.Config, r execx.Runner, rep *report) {
+// prepareLink brings the monitor interface up and applies the configured
+// promiscuous mode and MTU. It never touches the management interface and never
+// brings a link down.
+func prepareLink(ctx context.Context, cfg *model.Config, r execx.Runner, res *Result, rep *report) {
 	monitor := cfg.Sensor.MonitorInterface
+	before := len(rep.failures)
 
 	if _, err := r.Run(ctx, "ip", "link", "set", "dev", monitor, "up"); err != nil {
 		rep.failf("ip link set dev %s up: %v", monitor, err)
@@ -24,30 +29,8 @@ func prepareLink(ctx context.Context, cfg *model.Config, r execx.Runner, rep *re
 	} else if _, err := r.Run(ctx, "ip", "link", "set", "dev", monitor, "mtu", strconv.Itoa(cfg.Sensor.MTU)); err != nil {
 		rep.failf("ip link set dev %s mtu %d: %v", monitor, cfg.Sensor.MTU, err)
 	}
-}
 
-// prepareRingAndChannels applies advisory ring/channel sizing. Many drivers
-// reject one or both operations, so failures are recorded as warnings by
-// convention and intentionally ignored: the public API only carries a fatal
-// error, and Prepare must continue even when every advisory call fails.
-func prepareRingAndChannels(ctx context.Context, r execx.Runner, monitor string) {
-	_, _ = r.Run(ctx, "ethtool", "-G", monitor, "rx", "4096", "tx", "4096")
-	_, _ = r.Run(ctx, "ethtool", "-L", monitor, "combined", "1")
-}
-
-func prepareSysctls(ctx context.Context, cfg *model.Config, r execx.Runner, rep *report) {
-	monitor := cfg.Sensor.MonitorInterface
-	settings := []string{
-		"net.ipv4.ip_forward=0",
-		"net.ipv6.conf.all.forwarding=0",
-		"net.ipv4.conf." + monitor + ".rp_filter=0",
-		"net.ipv4.conf." + monitor + ".accept_ra=0",
-		"net.ipv6.conf." + monitor + ".disable_ipv6=1",
-		"net.core.netdev_max_backlog=65536",
-	}
-	for _, setting := range settings {
-		if _, err := r.Run(ctx, "sysctl", "-w", setting); err != nil {
-			rep.failf("sysctl -w %s: %v", setting, err)
-		}
+	if len(rep.failures) == before {
+		res.Applied = append(res.Applied, fmt.Sprintf("configured link %s (up, promisc=%t, mtu=%d)", monitor, cfg.Sensor.Promisc, cfg.Sensor.MTU))
 	}
 }
