@@ -184,10 +184,20 @@ func disableIrqbalance(ctx context.Context, r execx.Runner, res *Result, rep *re
 		rep.failf("systemctl disable --now irqbalance: %v", err)
 		return
 	}
-	readback, _ := r.Run(ctx, "systemctl", "is-active", "irqbalance")
-	if strings.TrimSpace(string(readback)) == "active" {
-		rep.failf("systemctl disable --now irqbalance: irqbalance is still active")
-		return
+	readback, err := r.Run(ctx, "systemctl", "is-active", "irqbalance")
+	state := strings.TrimSpace(string(readback))
+	switch state {
+	case "inactive", "failed":
+		// is-active exits non-zero for inactive units; the reported state, not
+		// the exit code, is authoritative after a successful disable.
+		res.Applied = append(res.Applied, "disabled irqbalance")
+	case "active", "activating", "deactivating", "reloading":
+		rep.failf("systemctl disable --now irqbalance: irqbalance is still %s", state)
+	default:
+		if err != nil {
+			rep.failf("systemctl is-active irqbalance after disable: %v", err)
+			return
+		}
+		rep.failf("systemctl is-active irqbalance after disable: unexpected state %q", state)
 	}
-	res.Applied = append(res.Applied, "disabled irqbalance")
 }
