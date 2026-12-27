@@ -52,7 +52,7 @@ function galaxy_body_abort%(body_id: string, reason: string%): bool
 
 ## Return the error token from the most recent failed start/chunk/end call.
 ## The script calls this immediately after a false return.
-function galaxy_body_last_error%(): string
+function galaxy_body_last_error%(%): string
 	%{
 	return zeek::make_intrusive<zeek::StringVal>(GalaxyBodyWriter::Instance().LastError());
 	%}
