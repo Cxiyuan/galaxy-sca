@@ -17,6 +17,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+source "$ROOT/.qa/console-smoke-lib.sh"
+
+if ! DIST="$(console_qa_resolve_dist "$DIST")"; then
+  echo "missing built frontend index.html under $DIST" >&2
+  exit 1
+fi
+
 if [ ! -f "$DIST/index.html" ]; then
   echo "missing built frontend at $DIST/index.html" >&2
   exit 1

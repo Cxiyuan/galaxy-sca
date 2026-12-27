@@ -42,6 +42,13 @@ for name in suricata.rules classification.config RULESET_VERSION \
   cmp "sensor/docker/suricata/payload/$name" "$out/$name"
 done
 
+echo "== payload tree copy =="
+if ! diff -r "$PWD/sensor/docker/suricata/payload" "$out" \
+  >"$WORK/payload-tree.diff" 2>&1; then
+  head -n 80 "$WORK/payload-tree.diff" >&2 || true
+  fail "rules output tree differs from source payload"
+fi
+
 dirs="$(find "$out" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)"
 if ! LC_ALL=C.UTF-8 grep -qP '\p{Han}' <<<"$dirs"; then
   fail "no Chinese-named category directory found: ${dirs:-<none>}"

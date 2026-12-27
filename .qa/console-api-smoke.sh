@@ -20,6 +20,9 @@ chmod 0640 "$CFG"
 cleanup_api() {
   local status=$?
   console_qa_copy_evidence api
+  if [ "${CONSOLE_STOP_FORCED:-0}" = "1" ]; then
+    printf 'forced-kill\n' >"$EVIDENCE/shutdown-forced"
+  fi
   if [ -f "$CFG" ]; then
     cp "$CFG" "$EVIDENCE/config-final.yaml" 2>/dev/null || true
   fi

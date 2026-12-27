@@ -72,7 +72,13 @@ else
 fi
 
 for command in check prepare render rules up down restart ps logs status; do
-  if "$BIN" "$command" -config "$WORK/missing.yaml" >"$WORK/missing-$command.out" 2>&1; then
+  extra=()
+  if [ "$command" = "logs" ]; then
+    # logs validates -service before loading the config; pass a valid service
+    # so this case exercises the missing-config path rather than usage.
+    extra=(-service zeek)
+  fi
+  if "$BIN" "$command" -config "$WORK/missing.yaml" "${extra[@]}" >"$WORK/missing-$command.out" 2>&1; then
     echo "FAIL: galaxy-collector $command with a missing config must fail" >&2
     exit 1
   else

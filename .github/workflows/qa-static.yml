@@ -116,6 +116,17 @@ jobs:
         # whose shellcheck findings belong to the owning module CI.
         run: actionlint .github/workflows/*.yml
 
+  ci-contract:
+    name: Build/QA wiring contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check split build and QA wiring
+        run: .qa/check-ci-wiring.sh
+
   codex-review:
     name: Codex semantic review
     if: >-
@@ -156,6 +167,7 @@ jobs:
       - ast-grep
       - shellcheck
       - workflow-lint
+      - ci-contract
       - codex-review
     runs-on: ubuntu-latest
     steps:

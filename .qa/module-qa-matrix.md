@@ -75,19 +75,26 @@ module workflow; do not silently rebuild the binary/image in QA.
 
 | QA workflow | Blocking checks |
 |---|---|
-| `qa-static.yml` | ast-grep self-test/scan, ShellCheck errors, actionlint, static gate |
+| `qa-static.yml` | ast-grep self-test/scan, ShellCheck errors, actionlint, build/QA wiring contract, static gate |
 | `qa-go-control.yml` | Go race tests, coverage floor 70%, go vet, gofmt, golangci-lint, collector binary smoke, optional Gremlins |
-| `qa-sensor-manager.yml` | console race tests, golangci-lint, API/config atomicity, jobs/fake collector, binary smoke, CSP browser check, Playwright mock E2E, deploy/systemd checks |
+| `qa-sensor-manager.yml` | console race tests, golangci-lint, API/config atomicity, jobs/fake collector, binary smoke, graceful shutdown, CSP browser check, Playwright mock E2E, deploy/systemd checks |
 | `qa-zeek.yml` | static proxy/StopTimeout/capture-loss/community-id contract, cluster smoke with `capture_loss.log` TSV, Community ID strict set |
 | `qa-suricata.yml` | main image config/payload/run-script/negative tests, Community ID strict set, rules image payload copy and blocking-rule checks |
 
 ## Current blockers
 
-- `sensor-zeek.yml` currently uploads only `sensor-zeek-image-digest`; it must
-  also export and upload `zeek-image.tar` plus `image-tag.txt` as
-  `zeek-image`.
-- None of the build workflows currently calls its QA workflow. The build
-  owners must add the `qa:` job shown above.
+- All five build workflows now call their module QA workflow. Zeek uploads
+  `zeek-image` and its `publish` job depends on `qa`; Suricata builds load
+  without pushing and publish only after QA.
+- The Suricata rules payload is still untracked:
+  `sensor/docker/suricata/payload/**`, `sensor/docker/suricata/ci/**`,
+  `rules-image/update_payload.py`, and `rules-image/validate_payload.py`.
+  The rules build and QA will fail until these are committed.
+- The first GitHub Actions run has not completed. Go race/coverage/lint,
+  Docker image smokes, Playwright, and deploy checks remain unverified.
+- `qa-go-control.yml` currently defaults `run-mutation` to `true` (working-tree
+  change). Confirm that the first PR can afford Gremlins, or set it back to
+  `false` and opt in per caller.
 - `sensor-interface.yml`, `sensor-console.yml`, `sensor-zeek.yml`,
   `sensor-suricata.yml`, and `sensor-suricata-rules.yml` must remain separate.
   Do not merge module builds into one workflow.

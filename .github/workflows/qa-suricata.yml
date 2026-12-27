@@ -47,9 +47,11 @@ jobs:
         env:
           WORK: /tmp/suricata-qa-evidence
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/suricata-evidence"
           .qa/suricata-smoke.sh "$SURICATA_TAG" \
             2>&1 | tee "$RUNNER_TEMP/suricata-evidence/main-smoke.log"
+          grep -Fq 'suricata smoke passed' "$RUNNER_TEMP/suricata-evidence/main-smoke.log"
 
       - name: Upload Suricata evidence
         if: always()
@@ -81,17 +83,22 @@ jobs:
           dir="$RUNNER_TEMP/suricata-artifact"
           tar="$(find "$dir" -type f -name 'suricata-image.tar' | head -n 1)"
           tag="$(find "$dir" -type f -name 'suricata-image.tag' -exec cat {} \; | head -n 1)"
+          sha="$(find "$dir" -type f -name 'suricata-image.tar.sha256' | head -n 1)"
           test -n "$tar"
           test -n "$tag"
+          test -n "$sha"
+          (cd "$(dirname "$tar")" && sha256sum -c "$(basename "$sha")")
           docker load -i "$tar"
           docker image inspect "$tag" >/dev/null
           echo "SURICATA_TAG=$tag" >> "$GITHUB_ENV"
 
       - name: Run Community ID checks
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/suricata-evidence"
           .qa/suricata-community-id.sh "$SURICATA_TAG" \
             2>&1 | tee "$RUNNER_TEMP/suricata-evidence/community-id.log"
+          grep -Fq 'suricata community-id smoke passed' "$RUNNER_TEMP/suricata-evidence/community-id.log"
 
       - name: Upload Community ID evidence
         if: always()
@@ -132,9 +139,11 @@ jobs:
 
       - name: Run rules image smoke
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/suricata-evidence"
           .qa/suricata-rules-smoke.sh "$SURICATA_RULES_TAG" \
             2>&1 | tee "$RUNNER_TEMP/suricata-evidence/rules-smoke.log"
+          grep -Fq 'suricata rules smoke passed' "$RUNNER_TEMP/suricata-evidence/rules-smoke.log"
 
       - name: Upload rules image evidence
         if: always()
@@ -161,9 +170,24 @@ jobs:
           fi
 
       - name: Check upstream results
+        env:
+          MAIN_ARTIFACT: ${{ inputs.main-artifact }}
+          RULES_ARTIFACT: ${{ inputs.rules-artifact }}
         run: |
-          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
-            echo "One or more Suricata QA jobs failed or were cancelled." >&2
-            exit 1
+          if [ -n "$MAIN_ARTIFACT" ]; then
+            test "${{ needs.main-image.result }}" = "success" || {
+              echo "main-image did not succeed: ${{ needs.main-image.result }}" >&2
+              exit 1
+            }
+            test "${{ needs.community-id.result }}" = "success" || {
+              echo "community-id did not succeed: ${{ needs.community-id.result }}" >&2
+              exit 1
+            }
+          fi
+          if [ -n "$RULES_ARTIFACT" ]; then
+            test "${{ needs.rules-image.result }}" = "success" || {
+              echo "rules-image did not succeed: ${{ needs.rules-image.result }}" >&2
+              exit 1
+            }
           fi
           echo "Suricata QA gate passed."

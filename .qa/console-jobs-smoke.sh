@@ -22,6 +22,11 @@ chmod 0640 "$CFG"
 cleanup_jobs() {
   local status=$?
   console_qa_copy_evidence jobs
+  for detail in render-detail rules-detail; do
+    if [ -f "$WORK/$detail.json" ]; then
+      cp "$WORK/$detail.json" "$EVIDENCE/$detail.json" 2>/dev/null || true
+    fi
+  done
   if [ -f "$WORK/fake-calls.log" ]; then
     cp "$WORK/fake-calls.log" "$EVIDENCE/fake-calls.log" 2>/dev/null || true
   fi
@@ -81,6 +86,7 @@ console_qa_assert_json '.error.code == "job_not_found"' "cancel missing error co
 code=$(console_qa_http POST /api/v1/jobs "$TOKEN" "$WORK/render.json")
 console_qa_assert_code "$code" 202 "start render"
 render_id=$(jq -r '.job.id' "$BODY")
+test -n "$render_id"
 console_qa_wait_job "$render_id" "$WORK/render-detail.json" "$WORK/render-detail.headers"
 console_qa_assert_json '.job.status == "failed" and .job.exit_code == 7 and (.job.error | length > 0)' "render failure"
 console_qa_assert_json '.job.output | contains("render stdout") and contains("render stderr")' "render merged output"
@@ -88,6 +94,7 @@ console_qa_assert_json '.job.output | contains("render stdout") and contains("re
 code=$(console_qa_http POST /api/v1/jobs "$TOKEN" "$WORK/rules.json")
 console_qa_assert_code "$code" 202 "start rules"
 rules_id=$(jq -r '.job.id' "$BODY")
+test -n "$rules_id"
 console_qa_wait_job "$rules_id" "$WORK/rules-detail.json" "$WORK/rules-detail.headers"
 console_qa_assert_json '.job.status == "succeeded"' "rules status"
 console_qa_assert_json '(.job.output | utf8bytelength) <= 1048576' "rules output cap"

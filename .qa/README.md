@@ -45,9 +45,10 @@ The QA lane is split by module. Build workflows own compilation and upload
 artifacts; the QA workflows only consume those artifacts and run verification.
 
 - `qa-static.yml`: ast-grep rule self-tests and scan, ShellCheck, actionlint,
-  optional Codex review, and the repository-level static gate.
+  build/QA wiring contract, optional Codex review, and the repository-level
+  static gate.
 - `qa-go-control.yml`: Go control-plane race tests, coverage floor,
-  golangci-lint, collector binary smoke, optional Gremlins, and its gate.
+  golangci-lint, collector binary smoke, PR Gremlins, and its gate.
 - `qa-sensor-manager.yml`: console race tests, golangci-lint, real-binary API
   and config atomicity, jobs/fake collector, binary smoke, CSP browser check,
   Playwright E2E against the CI dist + loopback mock, deploy checks, and gate.

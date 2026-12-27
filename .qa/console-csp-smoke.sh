@@ -14,6 +14,11 @@ PORT="${PORT:-18083}"
 console_qa_require_tools
 console_qa_init_work
 
+if ! DIST="$(console_qa_resolve_dist "$DIST")"; then
+  echo "missing built frontend index.html under $DIST" >&2
+  exit 1
+fi
+
 if [ ! -f "$DIST/index.html" ]; then
   echo "missing built frontend at $DIST/index.html" >&2
   exit 1
@@ -26,6 +31,9 @@ chmod 0640 "$CFG"
 cleanup_csp() {
   local status=$?
   console_qa_copy_evidence csp
+  if [ "${CONSOLE_STOP_FORCED:-0}" = "1" ]; then
+    printf 'forced-kill\n' >"$EVIDENCE/shutdown-forced"
+  fi
   if [ -f "$WORK/csp-header.txt" ]; then
     cp "$WORK/csp-header.txt" "$EVIDENCE/csp-header.txt" 2>/dev/null || true
   fi
