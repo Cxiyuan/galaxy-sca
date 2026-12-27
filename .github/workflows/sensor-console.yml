@@ -54,6 +54,11 @@ jobs:
         working-directory: sensor/console/web
         run: npm ci --no-audit --no-fund
 
+      - name: Verify modules
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
       - name: Build web console
         working-directory: sensor/console/web
         run: npm run build
