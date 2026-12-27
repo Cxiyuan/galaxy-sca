@@ -39,7 +39,7 @@ test("login and exercise the console management flow", async ({ page }) => {
   await renderDialog.getByRole("button", { name: "关闭", exact: true }).first().click()
 
   await page.getByRole("button", { name: "保存", exact: true }).click()
-  const saveDialog = page.getByRole("dialog")
+  const saveDialog = page.getByRole("alertdialog")
   await expect(saveDialog.getByRole("heading", { name: "保存配置" })).toBeVisible()
   await saveDialog.getByRole("button", { name: "确认保存", exact: true }).click()
   await expect(page.getByText("配置已保存")).toBeVisible()
