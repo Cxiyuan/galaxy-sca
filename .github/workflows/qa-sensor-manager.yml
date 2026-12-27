@@ -219,6 +219,46 @@ jobs:
           path: ${{ runner.temp }}/console-binary/evidence
           if-no-files-found: ignore
 
+  console-shutdown:
+    name: Console graceful shutdown
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install jq if needed
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y jq
+          fi
+
+      - name: Download console binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.console-artifact }}
+          path: ${{ runner.temp }}/console-artifact
+
+      - name: Run shutdown smoke
+        env:
+          CFG_SOURCE: ${{ github.workspace }}/sensor/interface/deploy/collector.yaml.example
+          TOKEN: ci-console-token
+          PORT: "18084"
+        run: |
+          bin="$(find "$RUNNER_TEMP/console-artifact" -type f -name 'galaxy-console*' | head -n 1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          BIN="$bin" WORK="$RUNNER_TEMP/console-shutdown" .qa/console-shutdown-smoke.sh
+
+      - name: Upload shutdown evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-shutdown-evidence
+          path: ${{ runner.temp }}/console-shutdown/evidence
+          if-no-files-found: ignore
+
   console-csp:
     name: Console CSP and browser verification
     runs-on: ubuntu-latest
@@ -226,6 +266,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install jq if needed
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y jq
+          fi
 
       - name: Download console binary
         uses: actions/download-artifact@v4
@@ -260,11 +307,11 @@ jobs:
           RUN_PLAYWRIGHT: "1"
         run: |
           bin="$(find "$RUNNER_TEMP/console-artifact" -type f -name 'galaxy-console*' | head -n 1)"
-          dist="$(find "$RUNNER_TEMP/web-artifact" -type d -name dist | head -n 1)"
+          index="$(find "$RUNNER_TEMP/web-artifact" -type f -name index.html | head -n 1)"
           test -n "$bin"
-          test -n "$dist"
+          test -n "$index"
           chmod +x "$bin"
-          BIN="$bin" DIST="$dist" WORK="$RUNNER_TEMP/console-csp" .qa/console-csp-smoke.sh
+          BIN="$bin" DIST="$(dirname "$index")" WORK="$RUNNER_TEMP/console-csp" .qa/console-csp-smoke.sh
 
       - name: Upload CSP evidence
         if: always()
@@ -305,9 +352,9 @@ jobs:
 
       - name: Run browser E2E
         run: |
-          dist="$(find "$RUNNER_TEMP/web-artifact" -type d -name dist | head -n 1)"
-          test -n "$dist"
-          DIST="$dist" PORT="4173" .qa/console-e2e/run-e2e.sh
+          index="$(find "$RUNNER_TEMP/web-artifact" -type f -name index.html | head -n 1)"
+          test -n "$index"
+          DIST="$(dirname "$index")" PORT="4173" .qa/console-e2e/run-e2e.sh
 
       - name: Upload E2E evidence
         if: always()
@@ -347,6 +394,7 @@ jobs:
       - console-api
       - console-jobs
       - console-binary
+      - console-shutdown
       - console-csp
       - console-e2e
       - deploy-check

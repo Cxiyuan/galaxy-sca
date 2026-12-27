@@ -34,9 +34,35 @@ console_qa_cleanup() {
 }
 
 console_qa_stop() {
-  if [ -n "${CONSOLE_PID:-}" ] && kill -0 "$CONSOLE_PID" 2>/dev/null; then
-    kill "$CONSOLE_PID" 2>/dev/null || true
-    wait "$CONSOLE_PID" 2>/dev/null || true
+  local pid="${CONSOLE_PID:-}"
+  local attempt
+  local grace="${CONSOLE_STOP_GRACE:-15}"
+
+  CONSOLE_STOP_FORCED="${CONSOLE_STOP_FORCED:-0}"
+  CONSOLE_EXIT_CODE=""
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    echo "stopping console pid=$pid with SIGTERM" >&2
+    kill "$pid" 2>/dev/null || true
+    for attempt in $(seq 1 $((grace * 10))); do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        break
+      fi
+      sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      CONSOLE_STOP_FORCED=1
+      echo "WARN: console $pid did not exit within ${grace}s after SIGTERM; sending SIGKILL" >&2
+      kill -KILL "$pid" 2>/dev/null || true
+    else
+      echo "console pid=$pid exited after SIGTERM" >&2
+    fi
+  fi
+  if [ -n "$pid" ]; then
+    if wait "$pid" 2>/dev/null; then
+      CONSOLE_EXIT_CODE=0
+    else
+      CONSOLE_EXIT_CODE=$?
+    fi
   fi
   CONSOLE_PID=""
 }
@@ -190,19 +216,50 @@ console_qa_wait_job() {
   local job_id="$1"
   local body_file="$2"
   local headers_file="$3"
-  local code status attempt
+  local code job_status attempt
+  local deadline=$(( $(date +%s) + ${JOB_WAIT_SECONDS:-120} ))
 
-  for attempt in $(seq 1 300); do
+  for attempt in $(seq 1 600); do
     code=$(console_qa_http GET "/api/v1/jobs/$job_id" "$TOKEN" "" "$body_file" "$headers_file")
     console_qa_assert_code "$code" 200 "get job $job_id" "$body_file"
-    status=$(jq -r '.job.status' "$body_file")
-    if [ "$status" != "running" ]; then
+    if ! job_status=$(python3 "${ROOT:-$PWD}/.qa/job-status.py" "$body_file"); then
+      echo "FAIL: job $job_id returned an unparseable detail response" >&2
+      sed -n '1,160p' "$body_file" >&2 || true
+      return 1
+    fi
+    if [ -n "${EVIDENCE:-}" ]; then
+      printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$job_id" "$job_status" \
+        >>"$EVIDENCE/job-polls.log"
+    fi
+    if [ "$job_status" != "running" ]; then
       return 0
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      break
     fi
     sleep 0.2
   done
 
-  echo "FAIL: job $job_id did not finish within 60s" >&2
+  echo "FAIL: job $job_id did not finish within ${JOB_WAIT_SECONDS:-120}s" >&2
+  sed -n '1,160p' "$body_file" >&2 || true
+  return 1
+}
+
+console_qa_resolve_dist() {
+  local dist="$1"
+  local index
+
+  if [ -f "$dist/index.html" ]; then
+    printf '%s\n' "$dist"
+    return 0
+  fi
+
+  index="$(find "$dist" -type f -name index.html -print -quit 2>/dev/null || true)"
+  if [ -n "$index" ]; then
+    dirname "$index"
+    return 0
+  fi
+
   return 1
 }
 

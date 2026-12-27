@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 TAG="${1:-${TAG:-sensor-suricata:ci}}"
+EXPECTED_SURICATA_VERSION="${EXPECTED_SURICATA_VERSION:-8.0.9}"
 WORK="${WORK:-$(mktemp -d)}"
 EVIDENCE="${EVIDENCE:-$WORK/evidence}"
 mkdir -p "$WORK" "$EVIDENCE"
@@ -26,7 +27,8 @@ fail() {
 docker image inspect "$TAG" >/dev/null 2>&1 || fail "image $TAG is not loaded"
 
 echo "== version and config =="
-docker run --rm --entrypoint suricata "$TAG" -V | tee "$WORK/version"
+docker run --rm --entrypoint suricata "$TAG" -V 2>&1 | tee "$WORK/version"
+grep -Eq "Suricata version ${EXPECTED_SURICATA_VERSION//./\\.}([^0-9]|$)" "$WORK/version"
 
 rules_dir="$WORK/rules"
 mkdir -p "$rules_dir"
@@ -48,6 +50,7 @@ docker run --rm \
     cp /etc/suricata/classification.config /var/lib/suricata/rules/classification.config
     test ! -e /usr/share/suricata/rules
     command -v suricatasc
+    suricatasc --help >/dev/null 2>&1
     exec suricata -T -c /etc/suricata/suricata.yaml
   '
 

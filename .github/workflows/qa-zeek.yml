@@ -41,19 +41,34 @@ jobs:
 
       - name: Load Zeek image
         run: |
-          tar="$(find "$RUNNER_TEMP/zeek-artifact" -type f -name 'zeek-image.tar' | head -n 1)"
-          test -n "$tar"
+          artifact_dir="$RUNNER_TEMP/zeek-artifact"
+          tar="$(find "$artifact_dir" -type f -name 'zeek-image.tar' | head -n 1)"
+          if [ -z "$tar" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no zeek-image.tar" >&2
+            find "$artifact_dir" -maxdepth 3 -type f -print >&2 || true
+            exit 1
+          fi
+          tag="$(find "$artifact_dir" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          if [ -z "$tag" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no image-tag.txt" >&2
+            exit 1
+          fi
+          expected="${{ inputs.image-tag }}"
+          if [ -n "$expected" ] && [ "$tag" != "$expected" ]; then
+            echo "ERROR: image-tag.txt contains '$tag', but the workflow input image-tag is '$expected'" >&2
+            exit 1
+          fi
           docker load -i "$tar"
-          tag="$(find "$RUNNER_TEMP/zeek-artifact" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
-          test -n "$tag"
-          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
           docker image inspect "$tag" >/dev/null
+          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
 
       - name: Run Zeek smoke
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zeek-evidence"
           sh sensor/docker/zeek/ci/smoke.sh "$ZEEK_TAG" \
             2>&1 | tee "$RUNNER_TEMP/zeek-evidence/smoke.log"
+          grep -Fq 'sensor-zeek smoke test passed' "$RUNNER_TEMP/zeek-evidence/smoke.log"
 
       - name: Upload Zeek smoke evidence
         if: always()
@@ -79,19 +94,34 @@ jobs:
 
       - name: Load Zeek image
         run: |
-          tar="$(find "$RUNNER_TEMP/zeek-artifact" -type f -name 'zeek-image.tar' | head -n 1)"
-          test -n "$tar"
+          artifact_dir="$RUNNER_TEMP/zeek-artifact"
+          tar="$(find "$artifact_dir" -type f -name 'zeek-image.tar' | head -n 1)"
+          if [ -z "$tar" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no zeek-image.tar" >&2
+            find "$artifact_dir" -maxdepth 3 -type f -print >&2 || true
+            exit 1
+          fi
+          tag="$(find "$artifact_dir" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          if [ -z "$tag" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no image-tag.txt" >&2
+            exit 1
+          fi
+          expected="${{ inputs.image-tag }}"
+          if [ -n "$expected" ] && [ "$tag" != "$expected" ]; then
+            echo "ERROR: image-tag.txt contains '$tag', but the workflow input image-tag is '$expected'" >&2
+            exit 1
+          fi
           docker load -i "$tar"
-          tag="$(find "$RUNNER_TEMP/zeek-artifact" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
-          test -n "$tag"
-          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
           docker image inspect "$tag" >/dev/null
+          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
 
       - name: Run Zeek Community ID checks
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zeek-evidence"
           sh sensor/docker/zeek/ci/community-id/run.sh "$ZEEK_TAG" \
             2>&1 | tee "$RUNNER_TEMP/zeek-evidence/community-id.log"
+          grep -Fq 'community-id: passed' "$RUNNER_TEMP/zeek-evidence/community-id.log"
 
       - name: Upload Community ID evidence
         if: always()
@@ -112,8 +142,8 @@ jobs:
     steps:
       - name: Check upstream results
         run: |
-          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
-            echo "One or more Zeek QA jobs failed or were cancelled." >&2
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "One or more Zeek QA jobs failed, were cancelled, or were skipped." >&2
             exit 1
           fi
           echo "Zeek QA gate passed."

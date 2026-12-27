@@ -11,7 +11,7 @@ on:
         default: 70
       run-mutation:
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
