@@ -1,6 +1,8 @@
 package health
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -308,6 +310,65 @@ func TestHealthCollectZeekFallbackToNewestRotatedLog(t *testing.T) {
 	}
 	assertHealthInt64(t, "Zeek.Gaps", report.Zeek.Gaps, 3)
 	assertHealthInt64(t, "Zeek.Acks", report.Zeek.Acks, 300)
+}
+
+func TestHealthCollectZeekFindsSpoolLogger(t *testing.T) {
+	state := t.TempDir()
+	spoolDir := filepath.Join(state, "zeek", "spool", "logger-1")
+	if err := os.MkdirAll(spoolDir, 0o755); err != nil {
+		t.Fatalf("mkdir spool: %v", err)
+	}
+	path := filepath.Join(spoolDir, "capture_loss.log")
+	writeHealthZeekLog(t, path, 2, 200, 0.02)
+
+	cfg := healthTestConfig(t.TempDir(), state)
+	report := collectHealthWithConfig(t, cfg,
+		healthFixture(t, "health_suricata_counters.json"),
+		healthFixture(t, "health_ethtool_stats.txt"),
+	)
+
+	if !report.Zeek.Available {
+		t.Fatalf("Zeek.Available = false, err = %q", report.Zeek.Err)
+	}
+	if report.Zeek.Source != path {
+		t.Errorf("Zeek.Source = %q, want spool logger path %q", report.Zeek.Source, path)
+	}
+	if report.Zeek.PercentLost != 0.02 {
+		t.Errorf("Zeek.PercentLost = %v, want 0.02", report.Zeek.PercentLost)
+	}
+}
+
+func TestHealthCollectZeekReadsGzipArchive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "capture_loss.2026-12-27-00-00-00.log.gz")
+
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, err := zw.Write([]byte("#separator \\x09\n#fields\tts\tts_delta\tpeer\tgaps\tacks\tpercent_lost\n1766793600.000000\t1.000000\tzeek\t4\t400\t0.04\n")); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	if err := os.WriteFile(path, compressed.Bytes(), 0o644); err != nil {
+		t.Fatalf("write gzip log: %v", err)
+	}
+
+	cfg := healthTestConfig(dir, t.TempDir())
+	report := collectHealthWithConfig(t, cfg,
+		healthFixture(t, "health_suricata_counters.json"),
+		healthFixture(t, "health_ethtool_stats.txt"),
+	)
+
+	if !report.Zeek.Available {
+		t.Fatalf("Zeek.Available = false, err = %q", report.Zeek.Err)
+	}
+	if report.Zeek.Source != path {
+		t.Errorf("Zeek.Source = %q, want %q", report.Zeek.Source, path)
+	}
+	if report.Zeek.PercentLost != 0.04 {
+		t.Errorf("Zeek.PercentLost = %v, want 0.04", report.Zeek.PercentLost)
+	}
 }
 
 func TestHealthCollectZeekBadLogs(t *testing.T) {

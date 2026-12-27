@@ -42,6 +42,13 @@ else
 fi
 
 for args in \
+  "check --bogus" \
+  "prepare --bogus" \
+  "render --bogus" \
+  "rules --bogus" \
+  "up --bogus" \
+  "down --bogus" \
+  "restart --bogus" \
   "logs" \
   "logs invalid-service" \
   "logs zeek --tail 0" \
@@ -68,6 +75,13 @@ for command in check prepare render rules up down restart ps logs status; do
   if "$BIN" "$command" -config "$WORK/missing.yaml" >"$WORK/missing-$command.out" 2>&1; then
     echo "FAIL: galaxy-collector $command with a missing config must fail" >&2
     exit 1
+  else
+    status=$?
+    if [ "$status" -ne 1 ]; then
+      echo "FAIL: galaxy-collector $command with a missing config must exit 1, got $status" >&2
+      sed -n '1,80p' "$WORK/missing-$command.out" >&2
+      exit 1
+    fi
   fi
 done
 

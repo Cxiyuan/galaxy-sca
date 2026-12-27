@@ -124,6 +124,20 @@ func TestInspectMemoryBudgetInvalid(t *testing.T) {
 	}
 }
 
+func TestInspectMemoryEstimateOverflow(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Engines.Suricata.RingSize = int(^uint(0) >> 1)
+	f := successRunner(t, cfg)
+
+	_, err := Inspect(context.Background(), cfg, f)
+	if err == nil {
+		t.Fatal("Inspect() = nil, want an arithmetic overflow error")
+	}
+	if !strings.Contains(err.Error(), "arithmetic overflow") {
+		t.Errorf("Inspect() error = %v, want an arithmetic overflow", err)
+	}
+}
+
 func TestInspectMemoryUnreadableIsWarning(t *testing.T) {
 	cfg := testConfig(t)
 	fsys := defaultFakeFS(t)

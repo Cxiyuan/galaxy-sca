@@ -20,7 +20,7 @@ func sysctlSettings(cfg *model.Config) []string {
 		"net.ipv4.ip_forward=0",
 		"net.ipv6.conf.all.forwarding=0",
 		"net.ipv4.conf." + monitor + ".rp_filter=0",
-		"net.ipv4.conf." + monitor + ".accept_ra=0",
+		"net.ipv6.conf." + monitor + ".accept_ra=0",
 		"net.ipv6.conf." + monitor + ".disable_ipv6=1",
 		"net.core.netdev_max_backlog=65536",
 	}

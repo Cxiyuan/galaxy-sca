@@ -40,7 +40,7 @@ func TestApplyWritesSysctlDropIn(t *testing.T) {
 		"net.ipv4.ip_forward=0",
 		"net.ipv6.conf.all.forwarding=0",
 		"net.ipv4.conf.mon0.rp_filter=0",
-		"net.ipv4.conf.mon0.accept_ra=0",
+		"net.ipv6.conf.mon0.accept_ra=0",
 		"net.ipv6.conf.mon0.disable_ipv6=1",
 		"net.core.netdev_max_backlog=65536",
 	}, "\n") + "\n"

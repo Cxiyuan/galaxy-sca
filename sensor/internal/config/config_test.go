@@ -238,6 +238,10 @@ func TestValidate(t *testing.T) {
 		{name: "warn equals crit", mutate: func(c *model.Config) { c.Health.CaptureLossCritPct = c.Health.CaptureLossWarnPct }, wantFields: []string{"health.capture_loss_crit_pct"}},
 		{name: "warn above crit", mutate: mutateWarnAboveCrit, wantFields: []string{"health.capture_loss_crit_pct"}},
 		{name: "nan warn threshold", mutate: func(c *model.Config) { c.Health.CaptureLossWarnPct = math.NaN() }, wantFields: []string{"health.capture_loss_warn_pct"}},
+		{name: "positive inf warn threshold", mutate: func(c *model.Config) { c.Health.CaptureLossWarnPct = math.Inf(1) }, wantFields: []string{"health.capture_loss_warn_pct"}},
+		{name: "negative inf warn threshold", mutate: func(c *model.Config) { c.Health.CaptureLossWarnPct = math.Inf(-1) }, wantFields: []string{"health.capture_loss_warn_pct"}},
+		{name: "positive inf crit threshold", mutate: func(c *model.Config) { c.Health.CaptureLossCritPct = math.Inf(1) }, wantFields: []string{"health.capture_loss_crit_pct"}},
+		{name: "negative inf crit threshold", mutate: func(c *model.Config) { c.Health.CaptureLossCritPct = math.Inf(-1) }, wantFields: []string{"health.capture_loss_crit_pct"}},
 		{name: "aggregates multiple field errors", mutate: mutateAggregate, wantFields: []string{"version", "sensor.name", "sensor.management_interface", "sensor.mtu", "engines.zeek.image", "health.capture_loss_crit_pct"}},
 	}
 	for _, tt := range tests {

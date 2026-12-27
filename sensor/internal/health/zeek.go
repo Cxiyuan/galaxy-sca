@@ -3,9 +3,11 @@ package health
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -38,14 +40,23 @@ func (c *Collector) collectZeek(ctx context.Context, report *Report) error {
 		return nil
 	}
 
-	path, err := findCaptureLoss(logDir)
+	// Zeekctl writes live logs under SpoolDir/<node> and exposes them through
+	// LogDir/current. In the container, current is an absolute symlink to
+	// /var/lib/zeek/...; on the host that target does not exist, so also scan
+	// the host-owned spool tree (commonly .../zeek/spool/logger-1).
+	roots := []string{logDir}
+	if state := strings.TrimSpace(c.cfg.Logs.State); state != "" {
+		roots = append(roots, filepath.Join(state, "zeek", "spool"))
+	}
+
+	path, err := findCaptureLoss(roots)
 	if err != nil {
 		zeekFailed(report, err)
 		return nil
 	}
 	report.Zeek.Source = path
 
-	data, err := os.ReadFile(path)
+	data, err := readCaptureLoss(path)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -87,60 +98,101 @@ func zeekFailed(report *Report, err error) {
 	report.Errors = append(report.Errors, "zeek: "+err.Error())
 }
 
-// findCaptureLoss prefers <dir>/capture_loss.log. If it does not exist, the
-// newest regular file named capture_loss*.log in the same directory is used.
-func findCaptureLoss(dir string) (string, error) {
-	primary := filepath.Join(dir, captureLossFile)
-	info, err := os.Stat(primary)
-	switch {
-	case err == nil:
-		if info.IsDir() {
-			return "", fmt.Errorf("%s is a directory", primary)
-		}
-		return primary, nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("stat %s: %w", primary, err)
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", fmt.Errorf("read log directory %s: %w", dir, err)
-	}
-
+// findCaptureLoss walks every root and returns the newest capture_loss file.
+// It accepts the live capture_loss.log, Zeek's rotated capture_loss*.log
+// archives (including date directories), and gzip-compressed .log.gz files.
+// Symlinks are skipped: LogDir/current in the container points at an absolute
+// /var/lib/zeek path that is not valid on the host, while the state spool root
+// contains the same files directly.
+func findCaptureLoss(roots []string) (string, error) {
 	var (
-		newestName string
-		newestTime time.Time
+		best        string
+		bestTime    time.Time
+		searchedAny bool
 	)
-	for _, entry := range entries {
-		if entry.IsDir() {
+
+	for _, root := range roots {
+		root = strings.TrimSpace(root)
+		if root == "" {
 			continue
 		}
-		name := entry.Name()
-		if !strings.HasPrefix(name, "capture_loss") || !strings.HasSuffix(name, ".log") {
-			continue
-		}
-		info, err := entry.Info()
+		info, err := os.Stat(root)
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return "", fmt.Errorf("stat capture_loss root %s: %w", root, err)
+		}
+		if !info.IsDir() {
 			continue
 		}
-		modTime := info.ModTime()
-		newer := newestName == "" || modTime.After(newestTime)
-		if !newer && modTime.Equal(newestTime) {
-			// Rotated names embed a timestamp; prefer the greater name when
-			// the filesystem reports identical modification times.
-			newer = name > newestName
-		}
-		if newer {
-			newestName = name
-			newestTime = modTime
+		searchedAny = true
+
+		walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // Skip unreadable subtrees; another root may work.
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			if entry.Type()&fs.ModeSymlink != 0 {
+				return nil
+			}
+			name := entry.Name()
+			if !strings.HasPrefix(name, "capture_loss") {
+				return nil
+			}
+			if !strings.HasSuffix(name, ".log") && !strings.HasSuffix(name, ".log.gz") {
+				return nil
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return nil
+			}
+			modTime := info.ModTime()
+			if best == "" || modTime.After(bestTime) ||
+				(modTime.Equal(bestTime) && path > best) {
+				best = path
+				bestTime = modTime
+			}
+			return nil
+		})
+		if walkErr != nil {
+			return "", fmt.Errorf("walk capture_loss root %s: %w", root, walkErr)
 		}
 	}
 
-	if newestName == "" {
-		return "", fmt.Errorf("no %s or capture_loss*.log in %s", captureLossFile, dir)
+	if best != "" {
+		return best, nil
+	}
+	if !searchedAny {
+		return "", fmt.Errorf("no capture_loss root exists: %s", strings.Join(roots, ", "))
+	}
+	return "", fmt.Errorf("no %s, rotated capture_loss*.log, or capture_loss*.log.gz under %s",
+		captureLossFile, strings.Join(roots, ", "))
+}
+
+// readCaptureLoss reads a plain TSV or gzip-compressed rotated capture_loss
+// file. Zeek archives rotated logs as .log.gz by default.
+func readCaptureLoss(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(path, ".gz") {
+		return data, nil
 	}
 
-	return filepath.Join(dir, newestName), nil
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("open gzip: %w", err)
+	}
+	defer zr.Close()
+	decoded, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, fmt.Errorf("decompress gzip: %w", err)
+	}
+	return decoded, nil
 }
 
 // parseCaptureLoss parses Zeek TSV, keeps the last parsable data row, and
