@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: sensor-console-${{ github.ref }}
@@ -104,3 +105,10 @@ jobs:
           path: sensor/galaxy-console
           if-no-files-found: error
           retention-days: 14
+
+  qa:
+    needs: test
+    uses: ./.github/workflows/qa-sensor-manager.yml
+    with:
+      console-artifact: galaxy-console-linux-amd64
+      web-artifact: galaxy-console-web-dist

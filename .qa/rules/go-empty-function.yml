@@ -1,0 +1,21 @@
+id: go-empty-function
+language: Go
+severity: error
+message: Empty function body; AI-generated stubs often leave this behind.
+note: Implement the function, return an explicit not-implemented error, or delete the stub.
+files:
+  - "**/*.go"
+ignores:
+  - "**/*_test.go"
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  any:
+    - kind: function_declaration
+      has:
+        field: body
+        regex: '^\{\s*\}$'
+    - kind: method_declaration
+      has:
+        field: body
+        regex: '^\{\s*\}$'

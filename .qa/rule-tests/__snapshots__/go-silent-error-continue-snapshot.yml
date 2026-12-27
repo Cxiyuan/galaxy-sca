@@ -1,0 +1,22 @@
+id: go-silent-error-continue
+snapshots:
+  "package sample\nfunc f(err error) {\n    if err != nil {\n        continue\n    }\n}\n":
+    labels:
+    - source: |-
+        if err != nil {
+                continue
+            }
+      style: primary
+      start: 39
+      end: 77
+    - source: err != nil
+      style: secondary
+      start: 42
+      end: 52
+    - source: |-
+        {
+                continue
+            }
+      style: secondary
+      start: 53
+      end: 77

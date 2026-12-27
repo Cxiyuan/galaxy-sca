@@ -1,0 +1,16 @@
+id: go-not-implemented
+language: Go
+severity: error
+message: Placeholder panic used as an implementation.
+note: Return an explicit error or implement the behavior.
+files:
+  - "**/*.go"
+ignores:
+  - "**/*_test.go"
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  pattern: panic($MSG)
+constraints:
+  MSG:
+    regex: '(?i)(not implemented|unimplemented|todo|fixme|placeholder|stub)'

@@ -1,0 +1,13 @@
+id: ts-explicit-any
+language: TypeScript
+severity: warning
+message: Explicit any bypasses the API contract type check.
+note: Use the generated interface, unknown plus a narrowing check, or a precise union.
+files:
+  - "**/*.ts"
+ignores:
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "**/*.test.ts"
+rule:
+  pattern: $EXPR as any

@@ -1,0 +1,8 @@
+id: go-context-todo
+snapshots:
+  "package sample\nfunc f() { _ = context.TODO() }\n":
+    labels:
+    - source: context.TODO()
+      style: primary
+      start: 30
+      end: 44

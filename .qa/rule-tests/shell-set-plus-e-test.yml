@@ -1,0 +1,9 @@
+id: shell-set-plus-e
+valid:
+  - |
+    set -e
+    run
+invalid:
+  - |
+    set +e
+    run

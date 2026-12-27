@@ -1,0 +1,20 @@
+id: go-silent-error-continue
+language: Go
+severity: warning
+message: Error branch continues without recording or returning the error.
+note: Wrap or record the error; continuing is only acceptable with an explicit best-effort rationale.
+files:
+  - "**/*.go"
+ignores:
+  - "**/*_test.go"
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  all:
+    - kind: if_statement
+    - has:
+        field: condition
+        pattern: $ERR != nil
+    - has:
+        field: consequence
+        regex: '^\{\s*continue\s*\}$'

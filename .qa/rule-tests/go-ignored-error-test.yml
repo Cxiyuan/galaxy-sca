@@ -1,0 +1,9 @@
+id: go-ignored-error
+valid:
+  - |
+    package sample
+    func f() { _ = closeIt() }
+invalid:
+  - |
+    package sample
+    func f(err error) { _ = err }

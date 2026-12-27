@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: sensor-interface-${{ github.ref }}
@@ -93,3 +94,7 @@ jobs:
           path: sensor/galaxy-collector
           if-no-files-found: error
           retention-days: 14
+
+  qa:
+    needs: test
+    uses: ./.github/workflows/qa-go-control.yml

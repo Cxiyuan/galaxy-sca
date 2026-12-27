@@ -1,0 +1,12 @@
+id: ts-empty-catch
+snapshots:
+  "try { run() } catch (error) {}\n":
+    labels:
+    - source: catch (error) {}
+      style: primary
+      start: 14
+      end: 30
+    - source: "{}"
+      style: secondary
+      start: 28
+      end: 30

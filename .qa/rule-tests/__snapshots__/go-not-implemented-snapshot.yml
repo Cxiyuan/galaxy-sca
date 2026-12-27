@@ -1,0 +1,8 @@
+id: go-not-implemented
+snapshots:
+  "package sample\nfunc f() { panic(\"not implemented\") }\n":
+    labels:
+    - source: panic("not implemented")
+      style: primary
+      start: 26
+      end: 50

@@ -1,0 +1,11 @@
+id: go-placeholder-comment
+valid:
+  - |
+    package sample
+    // This is a real explanation.
+    func f() {}
+invalid:
+  - |
+    package sample
+    // TODO: implement this.
+    func f() {}

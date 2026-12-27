@@ -1,0 +1,361 @@
+name: qa-sensor-manager
+
+on:
+  workflow_call:
+    inputs:
+      console-artifact:
+        type: string
+        default: galaxy-console-linux-amd64
+      web-artifact:
+        type: string
+        default: galaxy-console-web-dist
+
+permissions:
+  contents: read
+
+env:
+  GOLANGCI_LINT_VERSION: v2.16.0
+  GOLANGCI_LINT_SHA256: 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
+
+jobs:
+  unit:
+    name: Console Go unit and race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: sensor
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
+
+      - name: Verify module files
+        run: go mod tidy -diff
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l console)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./console/...
+
+      - name: Test with race and coverage
+        run: go test -race -shuffle=on -count=1 -coverprofile=coverage.out -covermode=atomic ./console/...
+
+      - name: Upload console coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-coverage
+          path: sensor/coverage.out
+          if-no-files-found: ignore
+
+  static-analysis:
+    name: Console Go static analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sensor
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
+
+      - name: Install golangci-lint
+        env:
+          VERSION: ${{ env.GOLANGCI_LINT_VERSION }}
+          SHA256: ${{ env.GOLANGCI_LINT_SHA256 }}
+        run: |
+          archive="golangci-lint-${VERSION#v}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/golangci/golangci-lint/releases/download/$VERSION/$archive"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/golangci-lint-${VERSION#v}-linux-amd64" >> "$GITHUB_PATH"
+
+      - name: golangci-lint (blocking)
+        run: golangci-lint run --config ../.qa/golangci.yml --timeout=5m ./console/...
+
+      - name: errcheck (advisory)
+        continue-on-error: true
+        run: |
+          golangci-lint run --config ../.qa/golangci-errcheck.yml --timeout=5m ./console/... \
+            2>&1 | tee "$GITHUB_STEP_SUMMARY" || true
+
+  console-api:
+    name: Console API and config atomicity
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install jq if needed
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y jq
+          fi
+
+      - name: Download console binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.console-artifact }}
+          path: ${{ runner.temp }}/console-artifact
+
+      - name: Run API smoke
+        env:
+          CFG_SOURCE: ${{ github.workspace }}/sensor/interface/deploy/collector.yaml.example
+          TOKEN: ci-console-token
+          PORT: "18080"
+        run: |
+          bin="$(find "$RUNNER_TEMP/console-artifact" -type f -name 'galaxy-console*' | head -n 1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          BIN="$bin" WORK="$RUNNER_TEMP/console-api" .qa/console-api-smoke.sh
+
+      - name: Upload API evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-api-evidence
+          path: ${{ runner.temp }}/console-api/evidence
+          if-no-files-found: ignore
+
+  console-jobs:
+    name: Console jobs and fake collector
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install jq if needed
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y jq
+          fi
+
+      - name: Download console binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.console-artifact }}
+          path: ${{ runner.temp }}/console-artifact
+
+      - name: Run jobs smoke
+        env:
+          CFG_SOURCE: ${{ github.workspace }}/sensor/interface/deploy/collector.yaml.example
+          TOKEN: ci-console-token
+          PORT: "18081"
+        run: |
+          bin="$(find "$RUNNER_TEMP/console-artifact" -type f -name 'galaxy-console*' | head -n 1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          BIN="$bin" WORK="$RUNNER_TEMP/console-jobs" .qa/console-jobs-smoke.sh
+
+      - name: Upload jobs evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-jobs-evidence
+          path: ${{ runner.temp }}/console-jobs/evidence
+          if-no-files-found: ignore
+
+  console-binary:
+    name: Console binary smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install jq if needed
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y jq
+          fi
+
+      - name: Download console binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.console-artifact }}
+          path: ${{ runner.temp }}/console-artifact
+
+      - name: Run binary smoke
+        env:
+          CFG_SOURCE: ${{ github.workspace }}/sensor/interface/deploy/collector.yaml.example
+          TOKEN: ci-console-token
+          PORT: "18082"
+        run: |
+          bin="$(find "$RUNNER_TEMP/console-artifact" -type f -name 'galaxy-console*' | head -n 1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          BIN="$bin" WORK="$RUNNER_TEMP/console-binary" .qa/console-binary-smoke.sh
+
+      - name: Upload binary evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-binary-evidence
+          path: ${{ runner.temp }}/console-binary/evidence
+          if-no-files-found: ignore
+
+  console-csp:
+    name: Console CSP and browser verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download console binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.console-artifact }}
+          path: ${{ runner.temp }}/console-artifact
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.web-artifact }}
+          path: ${{ runner.temp }}/web-artifact
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright harness
+        working-directory: .qa/console-e2e
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: .qa/console-e2e
+        run: npx playwright install --with-deps chromium
+
+      - name: Run CSP smoke
+        env:
+          CFG_SOURCE: ${{ github.workspace }}/sensor/interface/deploy/collector.yaml.example
+          TOKEN: ci-console-token
+          PORT: "18083"
+          RUN_PLAYWRIGHT: "1"
+        run: |
+          bin="$(find "$RUNNER_TEMP/console-artifact" -type f -name 'galaxy-console*' | head -n 1)"
+          dist="$(find "$RUNNER_TEMP/web-artifact" -type d -name dist | head -n 1)"
+          test -n "$bin"
+          test -n "$dist"
+          chmod +x "$bin"
+          BIN="$bin" DIST="$dist" WORK="$RUNNER_TEMP/console-csp" .qa/console-csp-smoke.sh
+
+      - name: Upload CSP evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-csp-evidence
+          path: |
+            ${{ runner.temp }}/console-csp/evidence
+            .qa/console-e2e/playwright-report
+          if-no-files-found: ignore
+
+  console-e2e:
+    name: Console browser E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.web-artifact }}
+          path: ${{ runner.temp }}/web-artifact
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright harness
+        working-directory: .qa/console-e2e
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: .qa/console-e2e
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser E2E
+        run: |
+          dist="$(find "$RUNNER_TEMP/web-artifact" -type d -name dist | head -n 1)"
+          test -n "$dist"
+          DIST="$dist" PORT="4173" .qa/console-e2e/run-e2e.sh
+
+      - name: Upload E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-e2e-evidence
+          path: .qa/console-e2e/playwright-report
+          if-no-files-found: ignore
+
+  deploy-check:
+    name: Console deploy and systemd static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run deploy checks
+        env:
+          WORK: /tmp/galaxy-console-qa-deploy
+        run: .qa/console-deploy-check.sh
+
+      - name: Upload deploy evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-deploy-evidence
+          path: /tmp/galaxy-console-qa-deploy
+          if-no-files-found: ignore
+
+  gate:
+    name: Sensor-manager QA gate
+    if: always()
+    needs:
+      - unit
+      - static-analysis
+      - console-api
+      - console-jobs
+      - console-binary
+      - console-csp
+      - console-e2e
+      - deploy-check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check upstream results
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
+            echo "One or more sensor-manager QA jobs failed or were cancelled." >&2
+            exit 1
+          fi
+          echo "Sensor-manager QA gate passed."

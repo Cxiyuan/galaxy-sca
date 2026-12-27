@@ -1,0 +1,12 @@
+id: shell-silent-failure
+language: Bash
+severity: warning
+message: Command failure is swallowed by || true.
+note: Reserve this for cleanup; otherwise handle the status and report the failure.
+files:
+  - "**/*.sh"
+ignores:
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  pattern: $CMD || true

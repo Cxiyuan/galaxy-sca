@@ -1,0 +1,14 @@
+id: go-placeholder-comment
+language: Go
+severity: warning
+message: Placeholder marker in a Go comment.
+note: Resolve the TODO/FIXME or link it to a tracked issue.
+files:
+  - "**/*.go"
+ignores:
+  - "**/*_test.go"
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  kind: comment
+  regex: '(?i)\b(TODO|FIXME|XXX|HACK)\b'

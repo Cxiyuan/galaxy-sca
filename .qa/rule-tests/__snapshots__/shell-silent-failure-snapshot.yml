@@ -1,0 +1,8 @@
+id: shell-silent-failure
+snapshots:
+  "cmd || true\n":
+    labels:
+    - source: cmd || true
+      style: primary
+      start: 0
+      end: 11
