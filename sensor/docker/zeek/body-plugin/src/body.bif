@@ -1,0 +1,72 @@
+%gen-native
+
+%%{
+#include "zeek/Val.h"
+
+#include "BodyWriter.h"
+
+using GalaxyBodyWriter = zeek::plugin::detail::GalaxyBody::BodyWriter;
+%%}
+
+## Configure the UDS body writer.
+##
+## path: UNIX domain socket path (the uploader creates it).
+## sensor_id: sensor identity used in HELLO and in the script-side tx_key.
+## queue_bytes/queue_frames: bounded writer queue (0 selects the defaults).
+## ack_timeout: BODY_END -> final ACK deadline (clamped to 1s..30s).
+##
+## Returns true when the writer thread is running.  This BIF never blocks on
+## I/O; the connection itself is established by the writer thread.
+function galaxy_body_configure%(path: string, sensor_id: string, queue_bytes: count,
+                                queue_frames: count, ack_timeout: interval%): bool
+	%{
+	return GalaxyBodyWriter::Instance().Configure(path->CheckString(), sensor_id->CheckString(),
+	                                             queue_bytes, queue_frames, ack_timeout);
+	%}
+
+## Queue a BODY_START frame.  meta_json is the BODY_START JSON payload.
+function galaxy_body_start%(body_id: string, meta_json: string%): bool
+	%{
+	return GalaxyBodyWriter::Instance().Start(body_id->CheckString(), meta_json->CheckString());
+	%}
+
+## Queue a CHUNK frame with the uploader's 12-byte offset/data_len prefix.
+function galaxy_body_chunk%(body_id: string, offset: count, data: string%): bool
+	%{
+	return GalaxyBodyWriter::Instance().Chunk(
+	    body_id->CheckString(), offset,
+	    std::string(reinterpret_cast<const char*>(data->Bytes()), data->Len()));
+	%}
+
+## Queue a BODY_END frame.  meta_json carries offset/sha256/size/flags/error.
+function galaxy_body_end%(body_id: string, meta_json: string%): bool
+	%{
+	return GalaxyBodyWriter::Instance().End(body_id->CheckString(), meta_json->CheckString());
+	%}
+
+## Queue an ABORT frame for a body this side no longer wants to upload.
+function galaxy_body_abort%(body_id: string, reason: string%): bool
+	%{
+	return GalaxyBodyWriter::Instance().Abort(body_id->CheckString(), reason->CheckString());
+	%}
+
+## Return the error token from the most recent failed start/chunk/end call.
+## The script calls this immediately after a false return.
+function galaxy_body_last_error%(): string
+	%{
+	return zeek::make_intrusive<zeek::StringVal>(GalaxyBodyWriter::Instance().LastError());
+	%}
+
+## Final uploader ACK for one body.  status is stored|partial|failed|dropped.
+## sha256/size refer to the bytes the uploader persisted; warnings is a
+## comma-separated list of uploader warning tokens.
+event galaxy_body_ack%(body_id: string, status: string, body_ref: string, sha256: string,
+                       size: count, error: string, retryable: bool,
+                       warnings: string%);
+
+## Extra ACK fields emitted immediately before galaxy_body_ack.  Kept in a
+## separate event so the frozen eight-argument ACK signature stays stable.
+event galaxy_body_ack_ext%(body_id: string, body_bucket: string, body_key: string,
+                           body_version: string, body_etag: string, manifest_bucket: string,
+                           manifest_key: string, upload_attempts: count,
+                           upload_ts: string, encryption: string, retention_class: string%);

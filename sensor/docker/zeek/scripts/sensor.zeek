@@ -22,8 +22,20 @@
 # 先耗尽 http.log 记录级字符串预算，把 auth/uri 等 P0 字段挤成空串。
 @load ./galaxy-http
 
+# M1 全量 body：明文 HTTP/1.0/1.1 实体经 UDS 推送到 galaxy-body-uploader，
+# 元数据写入独立的 http_body_meta 流；body 字节不经 Kafka、不落本地文件。
+# 插件不可用/未连接/队列满/ACK 超时时 body_meta 显式记录失败，不阻塞主循环。
+# galaxy-body 只依赖 base HTTP 事件，不修改 galaxy-http（P0）状态。
+@load ./galaxy-body
+
 @load policy/protocols/http/header-names
 redef HTTP::log_server_header_names = T;
+
+# 100/103 的 server_header_names 清理需要 header-names 已声明该字段，因此
+# 必须在 header-names 之后加载；galaxy-http 仍保持在其之前，以固定 L1 字段
+# 列序。不要把这部分逻辑挪回 galaxy-http.zeek（会变成“先使用后声明”）。
+@load ./galaxy-http-1xx
+
 @load policy/frameworks/files/hash-all-files
 
 # 兼容当前采集器：galaxy-collector 的 health 解析器（internal/health/zeek.go）
