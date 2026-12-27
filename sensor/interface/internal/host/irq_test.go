@@ -162,6 +162,44 @@ func TestApplyIrqbalanceStillActive(t *testing.T) {
 	}
 }
 
+func TestApplyIrqbalanceReadbackFailure(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Sensor.DisableOffloads = false
+	f, _ := satisfiedApplyRunner(t, cfg)
+	f.sequence("systemctl is-active irqbalance",
+		fakeResponse{out: "active\n"},
+		fakeResponse{err: errors.New("Failed to connect to bus")})
+
+	_, err := Apply(context.Background(), cfg, f)
+	if err == nil {
+		t.Fatal("Apply() = nil, want an irqbalance read-back error")
+	}
+	for _, want := range []string{"systemctl is-active irqbalance after disable", "Failed to connect to bus"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Apply() error missing %q:\n%s", want, err)
+		}
+	}
+}
+
+func TestApplyIrqbalanceInactiveReadbackExitErrorAccepted(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Sensor.DisableOffloads = false
+	f, _ := satisfiedApplyRunner(t, cfg)
+	// systemctl is-active exits non-zero for an inactive unit; the state it
+	// prints is authoritative after a successful disable.
+	f.sequence("systemctl is-active irqbalance",
+		fakeResponse{out: "active\n"},
+		fakeResponse{out: "inactive\n", err: errors.New("exit status 3")})
+
+	res, err := Apply(context.Background(), cfg, f)
+	if err != nil {
+		t.Fatalf("Apply() error = %v, want nil for an inactive read-back", err)
+	}
+	if !containsString(res.Applied, "disabled irqbalance") {
+		t.Errorf("Result.Applied missing disabled irqbalance:\n%s", strings.Join(res.Applied, "\n"))
+	}
+}
+
 func TestApplyIrqbalanceDisableFailure(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Sensor.DisableOffloads = false

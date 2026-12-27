@@ -195,6 +195,8 @@ func TestValidate(t *testing.T) {
 		{name: "empty sensor name", mutate: func(c *model.Config) { c.Sensor.Name = "  " }, wantFields: []string{"sensor.name"}},
 		{name: "empty monitor interface", mutate: func(c *model.Config) { c.Sensor.MonitorInterface = "" }, wantFields: []string{"sensor.monitor_interface"}},
 		{name: "empty management interface", mutate: func(c *model.Config) { c.Sensor.ManagementInterface = "" }, wantFields: []string{"sensor.management_interface"}},
+		{name: "newline in monitor interface", mutate: func(c *model.Config) { c.Sensor.MonitorInterface = "mon0\nnet.ipv4.conf.all.rp_filter=0" }, wantFields: []string{"sensor.monitor_interface", "control characters"}},
+		{name: "nul in management interface", mutate: func(c *model.Config) { c.Sensor.ManagementInterface = "mgmt0\x00" }, wantFields: []string{"sensor.management_interface", "control characters"}},
 		{name: "same interfaces", mutate: func(c *model.Config) { c.Sensor.ManagementInterface = c.Sensor.MonitorInterface }, wantFields: []string{"sensor.management_interface"}},
 		{name: "mtu below minimum", mutate: func(c *model.Config) { c.Sensor.MTU = 1499 }, wantFields: []string{"sensor.mtu"}},
 		{name: "mtu above maximum", mutate: func(c *model.Config) { c.Sensor.MTU = 65536 }, wantFields: []string{"sensor.mtu"}},
