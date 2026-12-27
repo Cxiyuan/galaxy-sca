@@ -3,7 +3,6 @@ package uploader
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // Body scope values from the BODY_START contract.
@@ -92,11 +91,10 @@ func (b BodyStart) Validate() error {
 	if b.UID == "" {
 		return fmt.Errorf("uid is required")
 	}
-	if b.HTTPVersion == "" {
-		return fmt.Errorf("http_version is required")
-	}
-	if !strings.HasPrefix(b.HTTPVersion, "HTTP/") {
-		return fmt.Errorf("http_version %q is not HTTP/*", b.HTTPVersion)
+	switch b.HTTPVersion {
+	case "HTTP/1.0", "HTTP/1.1":
+	default:
+		return fmt.Errorf("http_version %q must be HTTP/1.0 or HTTP/1.1", b.HTTPVersion)
 	}
 	if b.BodyScope != ScopeFull && b.BodyScope != ScopePrefix && b.BodyScope != ScopeNone {
 		return fmt.Errorf("body_scope %q must be full, prefix or none", b.BodyScope)

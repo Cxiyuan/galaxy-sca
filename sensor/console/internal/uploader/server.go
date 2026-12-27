@@ -394,6 +394,11 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			}
 			session = nil
 			bodyID = ""
+			if err := ack.Validate(); err != nil {
+				s.log.Error("body uploader produced an invalid ACK", "body_id", ack.BodyID, "error", err)
+				sendAbort(ack.BodyID, "internal_ack_error", err)
+				return
+			}
 			if err := send(FrameAck, ack.BodyID, ack); err != nil {
 				return
 			}

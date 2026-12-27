@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -161,6 +162,19 @@ func TestSessionSinglePut(t *testing.T) {
 	if len(fake.object("/b/"+res.ManifestKey)) == 0 {
 		t.Fatal("manifest was not written")
 	}
+	var manifest objectMetaSidecar
+	if err := json.Unmarshal(fake.object("/b/"+res.ManifestKey), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if manifest.SchemaVersion != "galaxy-body-m1" {
+		t.Fatalf("manifest schema_version = %q, want galaxy-body-m1", manifest.SchemaVersion)
+	}
+	if manifest.Status != AckStatusStored || manifest.SHA256 != sha256Hex(data) || manifest.Size != uint64(len(data)) {
+		t.Fatalf("manifest status/sha/size = %q/%q/%d", manifest.Status, manifest.SHA256, manifest.Size)
+	}
+	if manifest.Bucket != "b" || manifest.Key != key || manifest.ManifestKey != res.ManifestKey {
+		t.Fatalf("manifest body location = %q/%q/%q", manifest.Bucket, manifest.Key, manifest.ManifestKey)
+	}
 }
 
 func TestSessionRejectsOversizedBody(t *testing.T) {
@@ -178,6 +192,33 @@ func TestSessionRejectsOversizedBody(t *testing.T) {
 	}
 	if fake.putCount() != 0 {
 		t.Fatalf("oversized body wrote %d objects", fake.putCount())
+	}
+}
+
+func TestSessionMaxBodyExactCap(t *testing.T) {
+	client, fake := newFakeS3(t)
+	meta := validBodyStart()
+	key := "v1/date=2026-12-27/sensor=sensor-1/tx=tx-1/dir=req/part=0/" + meta.BodyID + ".bin"
+	sess := newBodySession(meta, key, client, SessionConfig{
+		PartSize:       8,
+		MaxBodyBytes:   5,
+		RetentionClass: "standard",
+	})
+
+	if err := sess.Write(context.Background(), 0, []byte("hello")); err != nil {
+		t.Fatalf("Write() at exact cap: %v", err)
+	}
+	res := sess.Finish(context.Background(), BodyEnd{
+		Offset:      5,
+		BodySHA256:  sha256Hex([]byte("hello")),
+		DecodedSize: 5,
+		Complete:    true,
+	})
+	if res.Status != AckStatusStored {
+		t.Fatalf("status = %q, error = %q", res.Status, res.Error)
+	}
+	if got := string(fake.object("/b/" + key)); got != "hello" {
+		t.Fatalf("stored body = %q", got)
 	}
 }
 
@@ -215,7 +256,7 @@ func TestSessionMultipart(t *testing.T) {
 
 func TestSessionSHA256Mismatch(t *testing.T) {
 	client, fake := newFakeS3(t)
-	sess, _ := newTestSession(t, client, 8)
+	sess, key := newTestSession(t, client, 8)
 	data := []byte("hello")
 
 	if err := sess.Write(context.Background(), 0, data); err != nil {
@@ -233,8 +274,48 @@ func TestSessionSHA256Mismatch(t *testing.T) {
 	if res.Error != "sha256_mismatch" {
 		t.Fatalf("error = %q, want sha256_mismatch", res.Error)
 	}
+	if res.Bucket != "b" || res.Key != key {
+		t.Fatalf("failed result body location = %q/%q, want b/%s", res.Bucket, res.Key, key)
+	}
 	if fake.putCount() != 0 {
 		t.Fatalf("unexpected PUTs: %d", fake.putCount())
+	}
+}
+
+func TestSessionBodyIDConflictIncludesBodyLocation(t *testing.T) {
+	client, fake := newFakeS3(t)
+	sess, key := newTestSession(t, client, 8)
+	data := []byte("hello")
+	fake.setObject("/b/"+key, []byte("other"))
+
+	if err := sess.Write(context.Background(), 0, data); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	res := sess.Finish(context.Background(), BodyEnd{
+		Offset:      uint64(len(data)),
+		BodySHA256:  sha256Hex(data),
+		DecodedSize: uint64(len(data)),
+		Complete:    true,
+	})
+	if res.Status != AckStatusFailed || !strings.Contains(res.Error, "body_id_conflict") {
+		t.Fatalf("result = %+v, want body_id_conflict", res)
+	}
+	if res.Bucket != "b" || res.Key != key {
+		t.Fatalf("failed result body location = %q/%q, want b/%s", res.Bucket, res.Key, key)
+	}
+}
+
+func TestSessionAbortedIncludesBodyLocation(t *testing.T) {
+	client, _ := newFakeS3(t)
+	sess, key := newTestSession(t, client, 8)
+	sess.Abort(context.Background())
+
+	res := sess.Finish(context.Background(), BodyEnd{})
+	if res.Status != AckStatusFailed || res.Error != "session_aborted" {
+		t.Fatalf("result = %+v, want session_aborted", res)
+	}
+	if res.Bucket != "b" || res.Key != key {
+		t.Fatalf("failed result body location = %q/%q, want b/%s", res.Bucket, res.Key, key)
 	}
 }
 

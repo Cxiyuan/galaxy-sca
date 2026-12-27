@@ -68,7 +68,7 @@ day) on the bucket.
 - Bodies exceeding `GALAXY_BODY_MAX_BODY` are rejected with `oversize`; Zeek's
   cap must be at or below the uploader cap.
 - If the manifest write fails after the object is durable, the ACK carries
-  `manifest_write_failed`; the object is still readable via the ACK.
+  `meta_sidecar_failed`; the object is still readable via the ACK.
 - If the final ACK is lost, the manifest allows the reader to reconcile by
   `body_id`.
 - The uploader never writes body bytes to local disk and aborts incomplete

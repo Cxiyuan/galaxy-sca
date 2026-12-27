@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-const manifestPrefix = "v1/manifests/"
+const (
+	manifestPrefix    = "v1/manifests/"
+	BodySchemaVersion = "galaxy-body-m1"
+)
 
 var errBodyTooLarge = errors.New("body exceeds max-body bytes")
 
@@ -150,6 +153,8 @@ func (s *bodySession) Finish(ctx context.Context, end BodyEnd) UploadResult {
 	if s.aborted {
 		return UploadResult{
 			Status:         AckStatusFailed,
+			Bucket:         s.client.cfg.Bucket,
+			Key:            s.key,
 			Size:           uint64(s.size),
 			SHA256:         s.sha(),
 			Error:          "session_aborted",
@@ -208,6 +213,8 @@ func (s *bodySession) Finish(ctx context.Context, end BodyEnd) UploadResult {
 		s.abortMultipart(ctx)
 		return UploadResult{
 			Status:         AckStatusFailed,
+			Bucket:         s.client.cfg.Bucket,
+			Key:            s.key,
 			Size:           size,
 			SHA256:         sum,
 			Error:          "body_id_conflict: existing object has different sha256/size",
@@ -245,7 +252,7 @@ func (s *bodySession) Finish(ctx context.Context, end BodyEnd) UploadResult {
 
 	res := s.result(status, etag)
 	if err := s.writeManifest(ctx, res, end); err != nil {
-		res.Warnings = append(res.Warnings, "manifest_write_failed")
+		res.Warnings = append(res.Warnings, "meta_sidecar_failed")
 	}
 	if s.truncated || end.Truncated {
 		res.Warnings = append(res.Warnings, "truncated")
@@ -291,6 +298,8 @@ func (s *bodySession) fail(ctx context.Context, code string, cause error) Upload
 	s.abortMultipart(ctx)
 	return UploadResult{
 		Status:         AckStatusFailed,
+		Bucket:         s.client.cfg.Bucket,
+		Key:            s.key,
 		Size:           uint64(s.size),
 		SHA256:         s.sha(),
 		Error:          code,
@@ -309,6 +318,8 @@ func (s *bodySession) failErr(ctx context.Context, code string, cause error) Upl
 	s.abortMultipart(ctx)
 	return UploadResult{
 		Status:         AckStatusFailed,
+		Bucket:         s.client.cfg.Bucket,
+		Key:            s.key,
 		Size:           uint64(s.size),
 		SHA256:         s.sha(),
 		Error:          msg,
@@ -381,6 +392,7 @@ func (s *bodySession) manifestKey() string {
 
 func (s *bodySession) writeManifest(ctx context.Context, res UploadResult, end BodyEnd) error {
 	sidecar := objectMetaSidecar{
+		SchemaVersion:   BodySchemaVersion,
 		BodyID:          s.meta.BodyID,
 		Status:          res.Status,
 		SHA256:          res.SHA256,
@@ -433,6 +445,7 @@ func (s *bodySession) readManifest(ctx context.Context) (objectMetaSidecar, erro
 }
 
 type objectMetaSidecar struct {
+	SchemaVersion   string  `json:"schema_version"`
 	BodyID          string  `json:"body_id"`
 	Status          string  `json:"status"`
 	SHA256          string  `json:"sha256"`

@@ -13,6 +13,23 @@ func TestBodyStartRequiresHTTPVersion(t *testing.T) {
 	}
 }
 
+func TestBodyStartHTTPVersionAllowlist(t *testing.T) {
+	for _, version := range []string{"HTTP/1.0", "HTTP/1.1"} {
+		meta := validBodyStart()
+		meta.HTTPVersion = version
+		if err := meta.Validate(); err != nil {
+			t.Errorf("http_version %q rejected: %v", version, err)
+		}
+	}
+	for _, version := range []string{"HTTP/2.0", "HTTP/0.9", "1.1", "http/1.1"} {
+		meta := validBodyStart()
+		meta.HTTPVersion = version
+		if err := meta.Validate(); err == nil {
+			t.Errorf("http_version %q was accepted", version)
+		}
+	}
+}
+
 func TestAckValidate(t *testing.T) {
 	sha := strings.Repeat("a", 64)
 	tests := []struct {
