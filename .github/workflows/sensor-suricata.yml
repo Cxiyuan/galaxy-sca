@@ -8,9 +8,9 @@ on:
   push:
     branches: [main, initial-sensor-stack]
     paths:
-      # 主镜像只看主镜像输入；payload/rules-image 由 rules workflow 负责。
+      # payload 变更也触发主镜像，让 QA main smoke 用新 payload 跑真实
+      # suricata -T；rules-image 的构建仍由 rules workflow 负责。
       - "sensor/docker/suricata/**"
-      - "!sensor/docker/suricata/payload/**"
       - "!sensor/docker/suricata/rules-image/**"
       - ".github/workflows/sensor-suricata.yml"
       - ".github/workflows/qa-suricata.yml"
@@ -18,7 +18,6 @@ on:
   pull_request:
     paths:
       - "sensor/docker/suricata/**"
-      - "!sensor/docker/suricata/payload/**"
       - "!sensor/docker/suricata/rules-image/**"
       - ".github/workflows/sensor-suricata.yml"
       - ".github/workflows/qa-suricata.yml"
