@@ -607,9 +607,9 @@ function remember_completed_body(id: string)
 
 @ifdef ( galaxy_body_configure )
 function plugin_configure(path: string, sensor: string, qbytes: count, qframes: count,
-                          timeout: interval): bool
+                          ack_timeout: interval): bool
 	{
-	return galaxy_body_configure(path, sensor, qbytes, qframes, timeout);
+	return galaxy_body_configure(path, sensor, qbytes, qframes, ack_timeout);
 	}
 
 function plugin_start(id: string, meta_json: string): bool
@@ -638,7 +638,7 @@ function plugin_last_error(): string
 	}
 @else
 function plugin_configure(path: string, sensor: string, qbytes: count, qframes: count,
-                          timeout: interval): bool
+                          ack_timeout: interval): bool
 	{
 	return F;
 	}

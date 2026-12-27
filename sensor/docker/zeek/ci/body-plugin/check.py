@@ -98,6 +98,11 @@ def main() -> int:
     for arg in ("path: string", "sensor_id: string", "queue_bytes: count",
                 "queue_frames: count", "ack_timeout: interval"):
         require_in(bif, arg, f"BIF configure args ({arg})")
+    # bifcl uses %( ... %) around the parameter list.  A zero-argument BIF is
+    # %(%): (not %()), and `timeout` is a Zeek keyword.
+    require("%(): " not in bif, "zero-argument BIF must use %(%): syntax, not %()")
+    require(re.search(r"(?<![\w])timeout\s*:\s*interval", src["body_zeek"]) is None,
+            "galaxy-body must not use reserved word 'timeout' as an identifier")
 
     # --- C++ wire contract --------------------------------------------------
     writer_h = src["writer_h"]
