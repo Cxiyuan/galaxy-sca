@@ -1,0 +1,119 @@
+name: qa-zeek
+
+on:
+  workflow_call:
+    inputs:
+      image-artifact:
+        type: string
+        default: zeek-image
+      image-tag:
+        type: string
+        default: sensor-zeek:ci
+
+permissions:
+  contents: read
+
+jobs:
+  static-contract:
+    name: Zeek static cluster and capture-loss contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Zeek configuration invariants
+        run: .qa/zeek-static-contract.sh
+
+  image-smoke:
+    name: Zeek cluster and capture-loss smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Zeek image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.image-artifact }}
+          path: ${{ runner.temp }}/zeek-artifact
+
+      - name: Load Zeek image
+        run: |
+          tar="$(find "$RUNNER_TEMP/zeek-artifact" -type f -name 'zeek-image.tar' | head -n 1)"
+          test -n "$tar"
+          docker load -i "$tar"
+          tag="$(find "$RUNNER_TEMP/zeek-artifact" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          test -n "$tag"
+          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
+          docker image inspect "$tag" >/dev/null
+
+      - name: Run Zeek smoke
+        run: |
+          mkdir -p "$RUNNER_TEMP/zeek-evidence"
+          sh sensor/docker/zeek/ci/smoke.sh "$ZEEK_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/zeek-evidence/smoke.log"
+
+      - name: Upload Zeek smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeek-smoke-evidence
+          path: ${{ runner.temp }}/zeek-evidence
+          if-no-files-found: ignore
+
+  community-id:
+    name: Zeek Community ID strict support set
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Zeek image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.image-artifact }}
+          path: ${{ runner.temp }}/zeek-artifact
+
+      - name: Load Zeek image
+        run: |
+          tar="$(find "$RUNNER_TEMP/zeek-artifact" -type f -name 'zeek-image.tar' | head -n 1)"
+          test -n "$tar"
+          docker load -i "$tar"
+          tag="$(find "$RUNNER_TEMP/zeek-artifact" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          test -n "$tag"
+          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
+          docker image inspect "$tag" >/dev/null
+
+      - name: Run Zeek Community ID checks
+        run: |
+          mkdir -p "$RUNNER_TEMP/zeek-evidence"
+          sh sensor/docker/zeek/ci/community-id/run.sh "$ZEEK_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/zeek-evidence/community-id.log"
+
+      - name: Upload Community ID evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeek-community-id-evidence
+          path: ${{ runner.temp }}/zeek-evidence
+          if-no-files-found: ignore
+
+  gate:
+    name: Zeek QA gate
+    if: always()
+    needs:
+      - static-contract
+      - image-smoke
+      - community-id
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check upstream results
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
+            echo "One or more Zeek QA jobs failed or were cancelled." >&2
+            exit 1
+          fi
+          echo "Zeek QA gate passed."
