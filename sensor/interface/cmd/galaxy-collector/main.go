@@ -115,7 +115,7 @@ Commands:
   down       Stop the sensor containers
   restart    Re-render configuration and restart the sensor containers
   ps         List sensor containers (--json for machine-readable output)
-  logs       Show logs: logs <zeek|suricata|rules-sync> [--tail N]
+  logs       Show logs: logs <zeek|suricata|rules-sync> [--tail N] (or -service <name>)
   status     Report capture health (exit 1 when unhealthy)
   version    Print the build version
 
@@ -472,6 +472,29 @@ func parseLogsArgs(args []string) (string, string, int, error) {
 				return "", "", 0, err
 			}
 			tail = n
+
+		case arg == "-service" || arg == "--service":
+			if i+1 >= len(args) {
+				return "", "", 0, fmt.Errorf("%s requires a value", arg)
+			}
+			if haveService {
+				return "", "", 0, fmt.Errorf("service specified more than once")
+			}
+			i++
+			service = args[i]
+			haveService = true
+		case strings.HasPrefix(arg, "-service="):
+			if haveService {
+				return "", "", 0, fmt.Errorf("service specified more than once")
+			}
+			service = strings.TrimPrefix(arg, "-service=")
+			haveService = true
+		case strings.HasPrefix(arg, "--service="):
+			if haveService {
+				return "", "", 0, fmt.Errorf("service specified more than once")
+			}
+			service = strings.TrimPrefix(arg, "--service=")
+			haveService = true
 
 		case strings.HasPrefix(arg, "-"):
 			return "", "", 0, fmt.Errorf("unknown flag %q", arg)
