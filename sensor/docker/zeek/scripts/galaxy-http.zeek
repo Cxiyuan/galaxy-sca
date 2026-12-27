@@ -817,7 +817,9 @@ function has_te(d: DirState): bool
 
 function has_cl(d: DirState): bool
 	{
-	return d$cl_seen || has_hdr(d, "CONTENT-LENGTH");
+	# Header presence, independent of token validity and of the 256-row cap:
+	# cl_count is recorded in the pre-cap framing block.
+	return d$cl_count > 0;
 	}
 
 # ---------------------------------------------------------------------------
@@ -1919,12 +1921,14 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 			e$resp_body_len_wire = resp_cl_value;
 		}
 
-	# 无有效 CL 且无 TE/解码 CE 时，交付长度可近似 wire；压缩/分块不猜。
-	if ( ! req$cl_seen && ! has_te(req) && ! has_decoding_content_encoding(req) &&
-	     req?$body_len )
+	# 没有任何 CL 头、且无 TE/解码 CE 时，交付长度才可近似 wire；压缩/分块
+	# 不猜。空 token 的 CL 仍算“存在 CL 头”：declared 由 cl_seen 守门（字段
+	# 缺失），这里也不能回退写 wire（cl_count 在 cap 前无条件计数）。
+	if ( req$cl_count == 0 && ! has_te(req) &&
+	     ! has_decoding_content_encoding(req) && req?$body_len )
 		e$req_body_len_wire = req$body_len;
-	if ( ! resp$cl_seen && ! has_te(resp) && ! has_decoding_content_encoding(resp) &&
-	     resp?$body_len )
+	if ( resp$cl_count == 0 && ! has_te(resp) &&
+	     ! has_decoding_content_encoding(resp) && resp?$body_len )
 		e$resp_body_len_wire = resp$body_len;
 
 	if ( req?$body_len )
