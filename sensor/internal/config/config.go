@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -157,6 +158,12 @@ func Validate(cfg *model.Config) error {
 	}
 	if isBlank(cfg.Sensor.ManagementInterface) {
 		add("sensor.management_interface: must not be empty")
+	}
+	if !isBlank(cfg.Sensor.MonitorInterface) && hasControl(cfg.Sensor.MonitorInterface) {
+		add("sensor.monitor_interface: must not contain control characters")
+	}
+	if !isBlank(cfg.Sensor.ManagementInterface) && hasControl(cfg.Sensor.ManagementInterface) {
+		add("sensor.management_interface: must not contain control characters")
 	}
 	if !isBlank(cfg.Sensor.MonitorInterface) && cfg.Sensor.MonitorInterface == cfg.Sensor.ManagementInterface {
 		add("sensor.management_interface: must differ from sensor.monitor_interface (%q)", cfg.Sensor.ManagementInterface)
@@ -309,4 +316,11 @@ func checkCPUGroup(field string, cpus []int, owner map[int]string, problems *[]e
 
 func isBlank(s string) bool {
 	return strings.TrimSpace(s) == ""
+}
+
+// hasControl reports whether s contains a Unicode control character. Interface
+// names are interpolated into shell commands and sysctl keys, so newlines,
+// NULs, and other controls must be rejected before they reach the host layer.
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, unicode.IsControl)
 }

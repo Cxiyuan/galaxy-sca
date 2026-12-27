@@ -170,13 +170,25 @@ func irqAffinityCommand(irq int, cpus string) string {
 	return fmt.Sprintf("printf '%%s\\n' '%s' > /proc/irq/%d/smp_affinity_list", cpus, irq)
 }
 
-// disableIrqbalance stops irqbalance when it is active and verifies that it is
-// no longer active afterwards.
+// disableIrqbalance stops irqbalance when it is active or transitioning and
+// verifies that it is no longer active afterwards. A missing unit is skipped;
+// an unreadable state is a failure.
 func disableIrqbalance(ctx context.Context, r execx.Runner, res *Result, rep *report) {
-	out, _ := r.Run(ctx, "systemctl", "is-active", "irqbalance")
-	if strings.TrimSpace(string(out)) != "active" {
-		// Inactive (systemctl exits non-zero), unknown, or failed: nothing to
-		// stop, and there is no state change to report.
+	out, err := r.Run(ctx, "systemctl", "is-active", "irqbalance")
+	state := strings.TrimSpace(string(out))
+	switch state {
+	case "inactive", "failed", "unknown":
+		// systemctl exits non-zero for inactive, failed, and unknown units;
+		// there is no active irqbalance to stop.
+		return
+	case "active", "activating", "deactivating", "reloading":
+		// Continue below: disable also handles a unit that is transitioning.
+	default:
+		if err != nil {
+			rep.failf("systemctl is-active irqbalance: %v", err)
+			return
+		}
+		rep.failf("systemctl is-active irqbalance: unexpected state %q", state)
 		return
 	}
 
@@ -184,10 +196,20 @@ func disableIrqbalance(ctx context.Context, r execx.Runner, res *Result, rep *re
 		rep.failf("systemctl disable --now irqbalance: %v", err)
 		return
 	}
-	readback, _ := r.Run(ctx, "systemctl", "is-active", "irqbalance")
-	if strings.TrimSpace(string(readback)) == "active" {
-		rep.failf("systemctl disable --now irqbalance: irqbalance is still active")
-		return
+	readback, err := r.Run(ctx, "systemctl", "is-active", "irqbalance")
+	state = strings.TrimSpace(string(readback))
+	switch state {
+	case "inactive", "failed":
+		// is-active exits non-zero for inactive units; the reported state, not
+		// the exit code, is authoritative after a successful disable.
+		res.Applied = append(res.Applied, "disabled irqbalance")
+	case "active", "activating", "deactivating", "reloading":
+		rep.failf("systemctl disable --now irqbalance: irqbalance is still %s", state)
+	default:
+		if err != nil {
+			rep.failf("systemctl is-active irqbalance after disable: %v", err)
+			return
+		}
+		rep.failf("systemctl is-active irqbalance after disable: unexpected state %q", state)
 	}
-	res.Applied = append(res.Applied, "disabled irqbalance")
 }

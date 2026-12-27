@@ -162,6 +162,150 @@ func TestApplyIrqbalanceStillActive(t *testing.T) {
 	}
 }
 
+func TestApplyIrqbalanceInitialQueryFailure(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Sensor.DisableOffloads = false
+	f, _ := satisfiedApplyRunner(t, cfg)
+	f.sequence("systemctl is-active irqbalance",
+		fakeResponse{err: errors.New("Failed to connect to bus")})
+
+	_, err := Apply(context.Background(), cfg, f)
+	if err == nil {
+		t.Fatal("Apply() = nil, want an irqbalance initial-query error")
+	}
+	if !strings.Contains(err.Error(), "systemctl is-active irqbalance") {
+		t.Errorf("Apply() error = %v, want the initial-query command", err)
+	}
+	if callsContain(f, "systemctl disable --now irqbalance") {
+		t.Error("Apply() attempted disable without a readable irqbalance state")
+	}
+}
+
+func TestApplyIrqbalanceInitialUnknownSkipsDisable(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Sensor.DisableOffloads = false
+	f, _ := satisfiedApplyRunner(t, cfg)
+	f.sequence("systemctl is-active irqbalance",
+		fakeResponse{out: "unknown\n", err: errors.New("exit status 4")})
+
+	res, err := Apply(context.Background(), cfg, f)
+	if err != nil {
+		t.Fatalf("Apply() error = %v, want nil for a missing irqbalance unit", err)
+	}
+	if callsContain(f, "systemctl disable --now irqbalance") {
+		t.Error("Apply() tried to disable a missing irqbalance unit")
+	}
+	if containsString(res.Applied, "disabled irqbalance") {
+		t.Errorf("Result.Applied unexpectedly reports disabled irqbalance:\n%s", strings.Join(res.Applied, "\n"))
+	}
+}
+
+func TestApplyIrqbalanceInitialTransitionIsDisabled(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Sensor.DisableOffloads = false
+	f, _ := satisfiedApplyRunner(t, cfg)
+	f.sequence("systemctl is-active irqbalance",
+		fakeResponse{out: "activating\n"},
+		fakeResponse{out: "inactive\n", err: errors.New("exit status 3")})
+
+	res, err := Apply(context.Background(), cfg, f)
+	if err != nil {
+		t.Fatalf("Apply() error = %v, want nil for a transitioning unit", err)
+	}
+	if !callsContain(f, "systemctl disable --now irqbalance") {
+		t.Error("Apply() did not disable a transitioning irqbalance")
+	}
+	if !containsString(res.Applied, "disabled irqbalance") {
+		t.Errorf("Result.Applied missing disabled irqbalance:\n%s", strings.Join(res.Applied, "\n"))
+	}
+}
+
+func TestApplyIrqbalanceReadbackFailure(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Sensor.DisableOffloads = false
+	f, _ := satisfiedApplyRunner(t, cfg)
+	f.sequence("systemctl is-active irqbalance",
+		fakeResponse{out: "active\n"},
+		fakeResponse{err: errors.New("Failed to connect to bus")})
+
+	_, err := Apply(context.Background(), cfg, f)
+	if err == nil {
+		t.Fatal("Apply() = nil, want an irqbalance read-back error")
+	}
+	for _, want := range []string{"systemctl is-active irqbalance after disable", "Failed to connect to bus"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Apply() error missing %q:\n%s", want, err)
+		}
+	}
+}
+
+func TestApplyIrqbalanceInactiveReadbackExitErrorAccepted(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Sensor.DisableOffloads = false
+	f, _ := satisfiedApplyRunner(t, cfg)
+	// systemctl is-active exits non-zero for an inactive unit; the state it
+	// prints is authoritative after a successful disable.
+	f.sequence("systemctl is-active irqbalance",
+		fakeResponse{out: "active\n"},
+		fakeResponse{out: "inactive\n", err: errors.New("exit status 3")})
+
+	res, err := Apply(context.Background(), cfg, f)
+	if err != nil {
+		t.Fatalf("Apply() error = %v, want nil for an inactive read-back", err)
+	}
+	if !containsString(res.Applied, "disabled irqbalance") {
+		t.Errorf("Result.Applied missing disabled irqbalance:\n%s", strings.Join(res.Applied, "\n"))
+	}
+}
+
+func TestApplyIrqbalanceReadbackStates(t *testing.T) {
+	tests := []struct {
+		name        string
+		state       string
+		readErr     error
+		wantErr     string
+		wantApplied bool
+	}{
+		{name: "failed is stopped", state: "failed\n", wantApplied: true},
+		{name: "activating is rejected", state: "activating\n", wantErr: "still activating"},
+		{name: "deactivating is rejected", state: "deactivating\n", wantErr: "still deactivating"},
+		{name: "reloading is rejected", state: "reloading\n", wantErr: "still reloading"},
+		{name: "unknown is rejected", state: "unknown\n", wantErr: "unexpected state"},
+		{name: "empty with nil error is rejected", state: "", wantErr: "unexpected state"},
+		{name: "empty with command error is rejected", state: "", readErr: errors.New("Failed to connect to bus"), wantErr: "Failed to connect to bus"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.Sensor.DisableOffloads = false
+			f, _ := satisfiedApplyRunner(t, cfg)
+			f.sequence("systemctl is-active irqbalance",
+				fakeResponse{out: "active\n"},
+				fakeResponse{out: tt.state, err: tt.readErr})
+
+			res, err := Apply(context.Background(), cfg, f)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Apply() error = %v, want nil", err)
+				}
+				if !tt.wantApplied || !containsString(res.Applied, "disabled irqbalance") {
+					t.Errorf("Result.Applied missing disabled irqbalance:\n%s", strings.Join(res.Applied, "\n"))
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Apply() = nil, want error containing %q", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Apply() error = %v, want it to contain %q", err, tt.wantErr)
+			}
+			if containsString(res.Applied, "disabled irqbalance") {
+				t.Errorf("Result.Applied unexpectedly reports disabled irqbalance:\n%s", strings.Join(res.Applied, "\n"))
+			}
+		})
+	}
+}
+
 func TestApplyIrqbalanceDisableFailure(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Sensor.DisableOffloads = false
