@@ -58,7 +58,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: console-coverage
+          name: qa-sensor-manager-coverage
           path: sensor/coverage.out
           if-no-files-found: ignore
 
@@ -136,7 +136,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: console-api-evidence
+          name: qa-sensor-manager-api-evidence
           path: ${{ runner.temp }}/console-api/evidence
           if-no-files-found: ignore
 
@@ -176,7 +176,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: console-jobs-evidence
+          name: qa-sensor-manager-jobs-evidence
           path: ${{ runner.temp }}/console-jobs/evidence
           if-no-files-found: ignore
 
@@ -216,7 +216,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: console-binary-evidence
+          name: qa-sensor-manager-binary-evidence
           path: ${{ runner.temp }}/console-binary/evidence
           if-no-files-found: ignore
 
@@ -256,7 +256,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: console-shutdown-evidence
+          name: qa-sensor-manager-shutdown-evidence
           path: ${{ runner.temp }}/console-shutdown/evidence
           if-no-files-found: ignore
 
@@ -318,7 +318,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: console-csp-evidence
+          name: qa-sensor-manager-csp-evidence
           path: |
             ${{ runner.temp }}/console-csp/evidence
             .qa/console-e2e/playwright-report
@@ -362,7 +362,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: console-e2e-evidence
+          name: qa-sensor-manager-e2e-evidence
           path: |
             .qa/console-e2e/playwright-report
             .qa/console-e2e/test-results
@@ -385,7 +385,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: console-deploy-evidence
+          name: qa-sensor-manager-deploy-evidence
           path: /tmp/galaxy-console-qa-deploy
           if-no-files-found: ignore
 

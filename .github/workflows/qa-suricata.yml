@@ -58,7 +58,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: suricata-smoke-evidence
+          name: qa-suricata-smoke-evidence
           path: |
             /tmp/suricata-qa-evidence/evidence
             ${{ runner.temp }}/suricata-evidence
@@ -105,7 +105,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: suricata-community-id-evidence
+          name: qa-suricata-community-id-evidence
           path: ${{ runner.temp }}/suricata-evidence
           if-no-files-found: ignore
 
@@ -150,7 +150,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: suricata-rules-evidence
+          name: qa-suricata-rules-evidence
           path: ${{ runner.temp }}/suricata-evidence
           if-no-files-found: ignore
 

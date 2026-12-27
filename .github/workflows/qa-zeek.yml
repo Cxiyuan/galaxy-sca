@@ -75,7 +75,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: zeek-smoke-evidence
+          name: qa-zeek-smoke-evidence
           path: ${{ runner.temp }}/zeek-evidence
           if-no-files-found: ignore
 
@@ -128,7 +128,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: zeek-community-id-evidence
+          name: qa-zeek-community-id-evidence
           path: ${{ runner.temp }}/zeek-evidence
           if-no-files-found: ignore
 
