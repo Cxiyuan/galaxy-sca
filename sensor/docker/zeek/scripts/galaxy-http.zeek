@@ -590,6 +590,22 @@ function entity_info(c: connection, is_orig: bool): HTTP::Info
 	return empty;
 	}
 
+function migrate_entity_state(src: HTTP::Info, dst: HTTP::Info, is_orig: bool)
+	{
+	# base entities.zeek increments orig/resp_mime_depth and replaces
+	# current_entity on the phantom Info. Move that state back to the original
+	# transaction so multipart part headers/trailers keep the real tx_key.
+	if ( is_orig )
+		dst$orig_mime_depth = src$orig_mime_depth;
+	else
+		dst$resp_mime_depth = src$resp_mime_depth;
+
+	if ( src?$current_entity )
+		dst$current_entity = src$current_entity;
+	else if ( dst?$current_entity )
+		delete dst$current_entity;
+	}
+
 function entity_dir_state(c: connection, is_orig: bool): DirState
 	{
 	local rec = entity_info(c, is_orig);
@@ -609,6 +625,68 @@ function clear_entity_info(c: connection, is_orig: bool)
 		if ( c?$galaxy_http_info_resp )
 			delete c$galaxy_http_info_resp;
 		}
+	}
+
+function is_phantom_info(rec: HTTP::Info): bool
+	{
+	# base's set_state() creates a fresh Info when a delayed message_done
+	# arrives after the matching pending entry was already logged/deleted.
+	return ! rec?$req_ts && ! rec?$uri_raw && ! rec?$method &&
+	       ! rec?$status_code;
+	}
+
+function drop_phantom_pending(c: connection, phantom: HTTP::Info, is_orig: bool)
+	{
+	if ( ! c?$http_state )
+		return;
+
+	local idx = is_orig ? c$http_state$current_request
+	                    : c$http_state$current_response;
+	if ( idx == 0 || idx !in c$http_state$pending )
+		return;
+
+	local p = c$http_state$pending[idx];
+	if ( p$trans_depth != phantom$trans_depth )
+		return;
+	if ( ! is_phantom_info(p) )
+		return;
+
+	delete c$http_state$pending[idx];
+	# new_http_session() incremented trans_depth for the phantom; undo it so
+	# subsequent transactions keep their expected review/debug numbering.
+	if ( c$http_state$trans_depth == phantom$trans_depth )
+		c$http_state$trans_depth = c$http_state$trans_depth - 1;
+	}
+
+function resolve_entity_info(c: connection, is_orig: bool): HTTP::Info
+	{
+	local cached = entity_info(c, is_orig);
+
+	if ( ! c?$http || ! is_phantom_info(c$http) )
+		return cached;
+	if ( is_phantom_info(cached) || c$http$trans_depth == cached$trans_depth )
+		return cached;
+
+	# A MIME part/trailer can trigger base set_state after early response has
+	# deleted the pending entry. Never let that phantom overwrite the original
+	# direction cache: migrate entity state, delete pending, and restore c$http.
+	migrate_entity_state(c$http, cached, is_orig);
+	drop_phantom_pending(c, c$http, is_orig);
+	c$http = cached;
+	return cached;
+	}
+
+function active_info(c: connection): HTTP::Info
+	{
+	if ( c?$http && ! is_phantom_info(c$http) )
+		return c$http;
+	if ( c?$galaxy_http_info_resp )
+		return c$galaxy_http_info_resp;
+	if ( c?$galaxy_http_info_orig )
+		return c$galaxy_http_info_orig;
+
+	local empty: HTTP::Info;
+	return empty;
 	}
 
 function tx_key_for(rec: HTTP::Info): string
@@ -688,6 +766,141 @@ function first_hdr(d: DirState, n: string): string
 function has_hdr(d: DirState, n: string): bool
 	{
 	return n in d$hdr_counts;
+	}
+
+function method_expects_body(method: string): bool
+	{
+	# Conservative P0 set; even a zero-length POST/PUT/PATCH/DELETE can carry
+	# a body. If http_message_done was seen, its body_complete wins over this.
+	return method == "POST" || method == "PUT" || method == "PATCH" ||
+	       method == "DELETE";
+	}
+
+function has_positive_content_length(vals: vector of string): bool
+	{
+	for ( i in vals )
+		{
+		if ( vals[i] == /[0-9]+/ && to_count(vals[i]) > 0 )
+			return T;
+		}
+	return F;
+	}
+
+function dir_no_body(rec: HTTP::Info, is_orig: bool): bool
+	{
+	if ( is_orig )
+		return F;
+	if ( ! rec?$status_code )
+		return F;
+	if ( rec$status_code == 101 || rec$status_code == 204 ||
+	     rec$status_code == 304 )
+		return T;
+	if ( rec?$method && rec$method == "HEAD" )
+		return T;
+	return F;
+	}
+
+function declared_content_length(d: DirState): count
+	{
+	local out = 0;
+	for ( i in hdr_vals(d, "CONTENT-LENGTH") )
+		{
+		local v = hdr_vals(d, "CONTENT-LENGTH")[i];
+		if ( v == /[0-9]+/ && to_count(v) > 0 )
+			out = to_count(v);
+		}
+	return out;
+	}
+
+function dir_declared_short(rec: HTTP::Info, d: DirState, is_orig: bool): bool
+	{
+	# Clean FIN can still make Zeek report interrupted=F/gap=0 even when the
+	# declared body was short or absent. Do not trust stat alone for CL>0.
+	if ( dir_no_body(rec, is_orig) )
+		return F;
+
+	local cl = declared_content_length(d);
+	if ( cl == 0 )
+		return F;
+	if ( ! d$body_seen )
+		return T;
+	if ( d?$body_len && d$body_len == 0 )
+		return T;
+	# Decoded length is not comparable to wire CL when content is transformed.
+	if ( ! has_hdr(d, "CONTENT-ENCODING") &&
+	     ! has_hdr(d, "TRANSFER-ENCODING") &&
+	     d?$body_len && d$body_len < cl )
+		return T;
+	return F;
+	}
+
+function dir_expects_body(rec: HTTP::Info, d: DirState, is_orig: bool): bool
+	{
+	if ( dir_no_body(rec, is_orig) )
+		return F;
+	if ( ! is_orig && rec?$status_code && is_1xx(rec$status_code) )
+		return F;
+
+	if ( d$body_seen )
+		return T;
+	if ( has_positive_content_length(hdr_vals(d, "CONTENT-LENGTH")) )
+		return T;
+	if ( has_hdr(d, "TRANSFER-ENCODING") )
+		return T;
+
+	if ( is_orig )
+		return rec?$method && method_expects_body(rec$method);
+
+	# A response can carry a body without CL/TE (connection close / HTTP/1.0).
+	if ( ! rec?$status_code )
+		return F;
+	return T;
+	}
+
+function dir_body_complete(rec: HTTP::Info, d: DirState, is_orig: bool): bool
+	{
+	# http_message_done computes interrupted/content_gap, but Zeek can still
+	# report a clean FIN on a short/zero declared body. Transfer-Encoding
+	# (chunked) termination is not exposed reliably by http_message_stat, so
+	# treat it as framing-unverified rather than claiming complete.
+	if ( d?$body_complete )
+		{
+		if ( ! is_orig && rec?$status_code && is_1xx(rec$status_code) &&
+		     rec$status_code != 101 )
+			return F;
+		if ( dir_no_body(rec, is_orig) )
+			return T;
+		if ( dir_declared_short(rec, d, is_orig) )
+			return F;
+		if ( has_hdr(d, "TRANSFER-ENCODING") )
+			return F;
+		return d$body_complete;
+		}
+
+	if ( is_orig )
+		{
+		if ( ! rec?$req_ts )
+			return F;
+		}
+	else
+		{
+		if ( ! rec?$status_code )
+			return F;
+		if ( dir_no_body(rec, is_orig) )
+			return T;
+		# 100/103 do not belong to the final transaction body.
+		if ( is_1xx(rec$status_code) )
+			return F;
+		}
+
+	if ( dir_declared_short(rec, d, is_orig) )
+		return F;
+	if ( has_hdr(d, "TRANSFER-ENCODING") )
+		return F;
+	if ( d$body_seen || dir_expects_body(rec, d, is_orig) )
+		return F;
+
+	return T;
 	}
 
 function add_hdr_value(t: table[string] of vector of string, n: string, v: string,
@@ -908,21 +1121,21 @@ function collect_auth(rec: HTTP::Info, st: TxnState): AuthInfo
 		a$auth_header_count += |av|;
 		add_auth_loc(a, "authorization_header");
 
-		local raw = av[0];
-		local full = raw;
-		if ( |raw| > max_auth_value_bytes )
+		local auth_raw = av[0];
+		local auth_full = auth_raw;
+		if ( |auth_raw| > max_auth_value_bytes )
 			{
-			raw = sub_bytes(raw, 0, max_auth_value_bytes);
+			auth_raw = sub_bytes(auth_raw, 0, max_auth_value_bytes);
 			a$truncated = T;
 			}
 
-		a$authorization_raw = raw;
-		# 哈希与 raw 实际存值一致（raw 已按 max_auth_value_bytes 截断）；
+		a$authorization_raw = auth_raw;
+		# 哈希与 raw 实际存值一致（auth_raw 已按 max_auth_value_bytes 截断）；
 		# 避免同一行 raw 与 sha256 是两种口径。
-		a$authorization_sha256 = sha256_hash(raw);
-		add_auth_header(a, "AUTHORIZATION", full);
+		a$authorization_sha256 = sha256_hash(auth_raw);
+		add_auth_header(a, "AUTHORIZATION", auth_full);
 
-		local sp = split_string1(raw, /[[:blank:]]+/);
+		local sp = split_string1(auth_raw, /[[:blank:]]+/);
 		local scheme = sp[0];
 		local token = "";
 		if ( |sp| > 1 )
@@ -955,13 +1168,13 @@ function collect_auth(rec: HTTP::Info, st: TxnState): AuthInfo
 		a$auth_header_count += |pav|;
 		add_auth_loc(a, "proxy_authorization_header");
 
-		local raw = pav[0];
-		if ( |raw| > max_auth_value_bytes )
+		local proxy_raw = pav[0];
+		if ( |proxy_raw| > max_auth_value_bytes )
 			{
-			raw = sub_bytes(raw, 0, max_auth_value_bytes);
+			proxy_raw = sub_bytes(proxy_raw, 0, max_auth_value_bytes);
 			a$truncated = T;
 			}
-		a$proxy_authorization_raw = raw;
+		a$proxy_authorization_raw = proxy_raw;
 		add_auth_header(a, "PROXY-AUTHORIZATION", pav[0]);
 		}
 
@@ -975,46 +1188,46 @@ function collect_auth(rec: HTTP::Info, st: TxnState): AuthInfo
 
 		for ( i in cov )
 			{
-			local parts = split_string(cov[i], /;/);
-			for ( j in parts )
+			local cookie_parts = split_string(cov[i], /;/);
+			for ( j in cookie_parts )
 				{
-				local p = strip(parts[j]);
+				local p = strip(cookie_parts[j]);
 				if ( p == "" )
 					next;
 
 				a$cookie_count += 1;
 
-				local out = p;
-				if ( |out| > max_cookie_value_bytes )
+				local cookie_out = p;
+				if ( |cookie_out| > max_cookie_value_bytes )
 					{
-					out = sub_bytes(out, 0, max_cookie_value_bytes);
+					cookie_out = sub_bytes(cookie_out, 0, max_cookie_value_bytes);
 					a$truncated = T;
 					}
 
 				if ( |a$req_cookies_raw| < max_cookie_values )
-					a$req_cookies_raw += out;
+					a$req_cookies_raw += cookie_out;
 				else
 					a$truncated = T;
 
-				local kv = split_string1(p, /=/);
-				local cn = strip(kv[0]);
-				local cv = "";
-				if ( |kv| > 1 )
-					cv = kv[1];
+				local cookie_kv = split_string1(p, /=/);
+				local cookie_name = strip(cookie_kv[0]);
+				local cookie_val = "";
+				if ( |cookie_kv| > 1 )
+					cookie_val = cookie_kv[1];
 
-				if ( cn == "" )
+				if ( cookie_name == "" )
 					next;
 
-				if ( is_session_cookie_name(cn) && cv != "" )
+				if ( is_session_cookie_name(cookie_name) && cookie_val != "" )
 					{
-					add_session_token(a, cn, cv, "cookie",
+					add_session_token(a, cookie_name, cookie_val, "cookie",
 					                  max_cookie_value_bytes);
-					if ( looks_jwt(cv) )
-						add_jwt(a, cv, "cookie");
+					if ( looks_jwt(cookie_val) )
+						add_jwt(a, cookie_val, "cookie");
 					}
 
-				if ( is_csrf_name(cn) && cv != "" )
-					add_csrf_token(a, cn, cv, "cookie",
+				if ( is_csrf_name(cookie_name) && cookie_val != "" )
+					add_csrf_token(a, cookie_name, cookie_val, "cookie",
 					               max_cookie_value_bytes);
 				}
 			}
@@ -1031,39 +1244,39 @@ function collect_auth(rec: HTTP::Info, st: TxnState): AuthInfo
 
 		for ( i in scv )
 			{
-			local full = scv[i];
-			local out = full;
-			if ( |out| > max_cookie_value_bytes )
+			local sc_full = scv[i];
+			local sc_out = sc_full;
+			if ( |sc_out| > max_cookie_value_bytes )
 				{
-				out = sub_bytes(out, 0, max_cookie_value_bytes);
+				sc_out = sub_bytes(sc_out, 0, max_cookie_value_bytes);
 				a$truncated = T;
 				}
 
 			if ( |a$resp_set_cookies_raw| < max_cookie_values )
-				a$resp_set_cookies_raw += out;
+				a$resp_set_cookies_raw += sc_out;
 			else
 				a$truncated = T;
 
-			local first = split_string1(full, /;/);
-			local kv = split_string1(first[0], /=/);
-			local cn = strip(kv[0]);
-			local cv = "";
-			if ( |kv| > 1 )
-				cv = kv[1];
+			local first = split_string1(sc_full, /;/);
+			local sc_kv = split_string1(first[0], /=/);
+			local sc_name = strip(sc_kv[0]);
+			local sc_val = "";
+			if ( |sc_kv| > 1 )
+				sc_val = sc_kv[1];
 
-			if ( cn == "" )
+			if ( sc_name == "" )
 				next;
 
-			if ( is_session_cookie_name(cn) && cv != "" )
+			if ( is_session_cookie_name(sc_name) && sc_val != "" )
 				{
-				add_session_token(a, cn, cv, "set_cookie",
+				add_session_token(a, sc_name, sc_val, "set_cookie",
 				                  max_cookie_value_bytes);
-				if ( looks_jwt(cv) )
-					add_jwt(a, cv, "set_cookie");
+				if ( looks_jwt(sc_val) )
+					add_jwt(a, sc_val, "set_cookie");
 				}
 
-			if ( is_csrf_name(cn) && cv != "" )
-				add_csrf_token(a, cn, cv, "set_cookie",
+			if ( is_csrf_name(sc_name) && sc_val != "" )
+				add_csrf_token(a, sc_name, sc_val, "set_cookie",
 				               max_cookie_value_bytes);
 			}
 		}
@@ -1071,65 +1284,65 @@ function collect_auth(rec: HTTP::Info, st: TxnState): AuthInfo
 	# ---- API Key 候选头（按固定顺序，保证确定性） ----
 	for ( i in api_key_header_names )
 		{
-		local hn = api_key_header_names[i];
-		local vals = hdr_vals(req, hn);
-		if ( |vals| == 0 )
+		local api_hn = api_key_header_names[i];
+		local api_vals = hdr_vals(req, api_hn);
+		if ( |api_vals| == 0 )
 			next;
 
 		present = T;
-		a$auth_header_count += |vals|;
+		a$auth_header_count += |api_vals|;
 		add_auth_loc(a, "api_key_header");
-		add_auth_header(a, hn, vals[0]);
+		add_auth_header(a, api_hn, api_vals[0]);
 
 		if ( ! a?$api_key_raw )
 			{
-			local raw = vals[0];
-			if ( |raw| > max_auth_value_bytes )
+			local api_raw = api_vals[0];
+			if ( |api_raw| > max_auth_value_bytes )
 				{
-				raw = sub_bytes(raw, 0, max_auth_value_bytes);
+				api_raw = sub_bytes(api_raw, 0, max_auth_value_bytes);
 				a$truncated = T;
 				}
-			a$api_key_raw = raw;
-			a$api_key_header = hn;
-			a$api_key_sha256 = sha256_hash(raw);
+			a$api_key_raw = api_raw;
+			a$api_key_header = api_hn;
+			a$api_key_sha256 = sha256_hash(api_raw);
 			}
 
-		if ( looks_jwt(vals[0]) )
-			add_jwt(a, vals[0], "custom_header");
+		if ( looks_jwt(api_vals[0]) )
+			add_jwt(a, api_vals[0], "custom_header");
 		}
 
 	# ---- CSRF 头 ----
 	for ( i in csrf_header_names )
 		{
-		local hn = csrf_header_names[i];
-		local vals = hdr_vals(req, hn);
-		if ( |vals| == 0 )
+		local csrf_hn = csrf_header_names[i];
+		local csrf_vals = hdr_vals(req, csrf_hn);
+		if ( |csrf_vals| == 0 )
 			next;
 
 		present = T;
-		a$auth_header_count += |vals|;
+		a$auth_header_count += |csrf_vals|;
 		add_auth_loc(a, "csrf_header");
-		add_auth_header(a, hn, vals[0]);
+		add_auth_header(a, csrf_hn, csrf_vals[0]);
 
-		for ( j in vals )
-			add_csrf_token(a, hn, vals[j], "header",
+		for ( j in csrf_vals )
+			add_csrf_token(a, csrf_hn, csrf_vals[j], "header",
 			               max_cookie_value_bytes);
 		}
 
 	# ---- query 中的 token / csrf（原文；不解码） ----
 	if ( rec?$uri_query && rec$uri_query != "" )
 		{
-		local parts = split_string(rec$uri_query, /&/);
-		for ( i in parts )
+		local query_parts = split_string(rec$uri_query, /&/);
+		for ( i in query_parts )
 			{
-			if ( parts[i] == "" )
+			if ( query_parts[i] == "" )
 				next;
 
-			local kv = split_string1(parts[i], /=/);
-			local qn = kv[0];
+			local query_kv = split_string1(query_parts[i], /=/);
+			local qn = query_kv[0];
 			local qv = "";
-			if ( |kv| > 1 )
-				qv = kv[1];
+			if ( |query_kv| > 1 )
+				qv = query_kv[1];
 
 			if ( qn == "" || qv == "" )
 				next;
@@ -1306,25 +1519,12 @@ function prepare_l1(rec: HTTP::Info, st: TxnState)
 	if ( |st$info_responses| > 0 )
 		rec$info_responses = st$info_responses;
 
-	# 事务级完整性：没有 body 的方向视为完整；有 body 时必须收到正常
-	# http_message_done 且无 interrupted/content_gap。
-	local req_ok = T;
-	if ( req$body_seen )
-		{
-		if ( req?$body_complete )
-			req_ok = req$body_complete;
-		else
-			req_ok = F;
-		}
-	local resp_ok = T;
-	if ( resp$body_seen )
-		{
-		if ( resp?$body_complete )
-			resp_ok = resp$body_complete;
-		else
-			resp_ok = F;
-		}
-	rec$body_complete = req_ok && resp_ok;
+	# 事务级完整性：使用与 http_ext 完全相同的每方向判定。body_complete
+	# 只能来自 http_message_done 的 stat，或在“无 body 预期且无 payload”
+	# 时才可合成；early response、未 done、interrupted/content_gap 都不得
+	# 被误判为完整。
+	rec$body_complete = dir_body_complete(rec, req, T) &&
+	                    dir_body_complete(rec, resp, F);
 
 	local a = collect_auth(rec, st);
 	st$auth = a;
@@ -1446,17 +1646,9 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		e$req_content_gap = req$content_gap;
 	if ( resp?$content_gap )
 		e$resp_content_gap = resp$content_gap;
-	if ( req?$body_complete )
-		e$req_body_complete = req$body_complete;
-	else if ( rec?$done_ts || req$body_seen )
-		# 服务器提前响应/请求方向缺包：此时写的 req hash 只是已交付前缀。
-		e$req_body_complete = F;
-
-	if ( resp?$body_complete )
-		e$resp_body_complete = resp$body_complete;
-	else if ( rec?$status_code || resp$body_seen )
-		# 响应已开始但未正常 done（连接移除/中断）。
-		e$resp_body_complete = F;
+	# 每方向 body_complete 与 L1 使用同一 helper，避免 L1/EXT 口径分叉。
+	e$req_body_complete = dir_body_complete(rec, req, T);
+	e$resp_body_complete = dir_body_complete(rec, resp, F);
 
 	e$req_headers_truncated = req$hdr_truncated || req$hdr_values_truncated;
 	e$resp_headers_truncated = resp$hdr_truncated || resp$hdr_values_truncated;
@@ -1498,18 +1690,18 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		if ( form == "absolute" )
 			{
 			e$absolute_uri = raw;
-			local sp = split_string1(rawpath, /:\/\//);
-			if ( |sp| > 0 )
-				e$uri_scheme = sp[0];
-			local rest = "";
-			if ( |sp| > 1 )
-				rest = sp[1];
-			local ap = split_string1(rest, /\//);
-			if ( |ap| > 0 )
-				e$uri_authority = ap[0];
+			local raw_sp = split_string1(rawpath, /:\/\//);
+			if ( |raw_sp| > 0 )
+				e$uri_scheme = raw_sp[0];
+			local raw_rest = "";
+			if ( |raw_sp| > 1 )
+				raw_rest = raw_sp[1];
+			local raw_ap = split_string1(raw_rest, /\//);
+			if ( |raw_ap| > 0 )
+				e$uri_authority = raw_ap[0];
 			rawpath = "/";
-			if ( |ap| > 1 )
-				rawpath = fmt("/%s", ap[1]);
+			if ( |raw_ap| > 1 )
+				rawpath = fmt("/%s", raw_ap[1]);
 			}
 		else if ( form == "authority" )
 			{
@@ -1535,14 +1727,14 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 
 		if ( form == "absolute" )
 			{
-			local sp = split_string1(dpath, /:\/\//);
-			local rest = "";
-			if ( |sp| > 1 )
-				rest = sp[1];
-			local ap = split_string1(rest, /\//);
+			local dec_sp = split_string1(dpath, /:\/\//);
+			local dec_rest = "";
+			if ( |dec_sp| > 1 )
+				dec_rest = dec_sp[1];
+			local dec_ap = split_string1(dec_rest, /\//);
 			dpath = "/";
-			if ( |ap| > 1 )
-				dpath = fmt("/%s", ap[1]);
+			if ( |dec_ap| > 1 )
+				dpath = fmt("/%s", dec_ap[1]);
 			}
 		else if ( form == "authority" )
 			dpath = "";
@@ -1744,6 +1936,20 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		add_flag(flags, "req_body_incomplete");
 	if ( (rec?$status_code || resp$body_seen) && ! resp$body_done )
 		add_flag(flags, "resp_body_incomplete");
+	# Hash/prefix may already contain a frozen partial body on early response;
+	# make that explicit even though the L1/ext body_complete flag is authoritative.
+	if ( req$body_seen && ! dir_body_complete(rec, req, T) )
+		add_flag(flags, "req_body_partial");
+	if ( resp$body_seen && ! dir_body_complete(rec, resp, F) )
+		add_flag(flags, "resp_body_partial");
+	if ( dir_declared_short(rec, req, T) )
+		add_flag(flags, "req_body_declared_short");
+	if ( dir_declared_short(rec, resp, F) )
+		add_flag(flags, "resp_body_declared_short");
+	if ( has_hdr(req, "TRANSFER-ENCODING") )
+		add_flag(flags, "req_body_framing_unverified");
+	if ( has_hdr(resp, "TRANSFER-ENCODING") )
+		add_flag(flags, "resp_body_framing_unverified");
 	if ( st$auth_present )
 		add_flag(flags, "auth_present");
 	if ( hdr_count(req, "COOKIE") > 0 )
@@ -1944,8 +2150,8 @@ event http_reply(c: connection, version: string, code: count, reason: string) &p
 		if ( code == 101 )
 			{
 			# 101 是 Upgrade 的最终响应。base 在 message_done 不落主表，
-			# 但连接移除 finalize 会落；这里按最终事务准备，确保 ext/auth/
-			# Upgrade 响应头与主表成对出现。
+			# 连接移除 finalize 才落主表；因此 ext/auth 也留到 finalize 与
+			# 主表同批写。101 的响应头子表仍按事件即时写入。
 			st$resp = DirState();
 			st$resp$body_done = T;
 			st$resp$body_complete = T;
@@ -1972,18 +2178,24 @@ event http_reply(c: connection, version: string, code: count, reason: string) &p
 
 event http_begin_entity(c: connection, is_orig: bool) &priority=5
 	{
-	if ( ! ensure_state(c) )
+	if ( ! c?$http )
 		return;
 
-	# entities.zeek 在 &priority=10 已对本方向 set_state；此时 c$http 才是
-	# 该实体真正所属的事务。缓存后，后续无 trans_depth 参数的实体事件
-	# 不再受另一方向/后续 pipelined 请求切换 c$http 的影响。
-	if ( is_orig )
-		c$galaxy_http_info_orig = c$http;
-	else
-		c$galaxy_http_info_resp = c$http;
+	# entities.zeek 在 &priority=10 已对本方向 set_state；正常时 c$http 是
+	# 真实事务。early response 后 pending 已被 base 删除，multipart/trailer
+	# 可能让 set_state 新建 phantom；resolve_entity_info 会迁移实体计数并
+	# 删除 phantom，且不会用 phantom 覆盖原方向缓存。
+	local info = resolve_entity_info(c, is_orig);
+	if ( ! is_phantom_info(info) )
+		{
+		if ( is_orig )
+			c$galaxy_http_info_orig = info;
+		else
+			c$galaxy_http_info_resp = info;
+		}
 
-	local d = entity_dir_state(c, is_orig);
+	ensure_info_state(info);
+	local d = dir_state_rec(info, is_orig);
 	d$depth += 1;
 
 	if ( d$depth == 1 )
@@ -2001,17 +2213,31 @@ event http_end_entity(c: connection, is_orig: bool) &priority=5
 	if ( ! c?$http )
 		return;
 
-	local d = entity_dir_state(c, is_orig);
+	local info = resolve_entity_info(c, is_orig);
+	if ( is_phantom_info(info) )
+		{
+		drop_phantom_pending(c, info, is_orig);
+		return;
+		}
+	ensure_info_state(info);
+	local d = dir_state_rec(info, is_orig);
 	if ( d$depth > 0 )
 		d$depth -= 1;
 	}
 
 event http_content_type(c: connection, is_orig: bool, ty: string, subty: string) &priority=0
 	{
-	if ( ! ensure_state(c) )
+	if ( ! c?$http )
 		return;
 
-	local d = entity_dir_state(c, is_orig);
+	local info = resolve_entity_info(c, is_orig);
+	if ( is_phantom_info(info) )
+		{
+		drop_phantom_pending(c, info, is_orig);
+		return;
+		}
+	ensure_info_state(info);
+	local d = dir_state_rec(info, is_orig);
 	if ( d$depth == 1 )
 		{
 		# 顶层头结束。http_content_type 对每个实体都会触发；嵌套 part 不更新顶层时间。
@@ -2023,17 +2249,30 @@ event http_content_type(c: connection, is_orig: bool, ty: string, subty: string)
 event http_header(c: connection, is_orig: bool, original_name: string, name: string,
                   value: string) &priority=0
 	{
-	if ( ! ensure_state(c) )
+	if ( ! c?$http )
 		return;
+
+	local info = resolve_entity_info(c, is_orig);
+	if ( is_phantom_info(info) )
+		{
+		# No original Info is available; never emit a header row for a phantom.
+		drop_phantom_pending(c, info, is_orig);
+		return;
+		}
+	ensure_info_state(info);
+	if ( is_orig )
+		c$galaxy_http_info_orig = info;
+	else
+		c$galaxy_http_info_resp = info;
 
 	# 100/103 的响应头不混入最终响应；101 Upgrade 的响应头必须保留
 	# （Upgrade/Sec-WebSocket-Accept/Set-Cookie 是 WS 资产与握手证据）。
-	if ( ! is_orig && c$http?$status_code && is_1xx(c$http$status_code) &&
-	     c$http$status_code != 101 )
+	if ( ! is_orig && info?$status_code && is_1xx(info$status_code) &&
+	     info$status_code != 101 )
 		return;
 
-	local d = dir_state(c, is_orig);
-	local seq = is_orig ? c$http$orig_mime_depth : c$http$resp_mime_depth;
+	local d = dir_state_rec(info, is_orig);
+	local seq = is_orig ? info$orig_mime_depth : info$resp_mime_depth;
 
 	# 头名常规很小；对异常超长名做显式截断，避免 MIME 允许的 64 KiB 头名
 	# 直接进入日志行或作为巨大的 table key。
@@ -2140,8 +2379,8 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 	local h: HeaderInfo;
 	h$ts = network_time();
 	h$uid = c$uid;
-	h$trans_depth = c$http$trans_depth;
-	h$tx_key = tx_key_for(c$http);
+	h$trans_depth = info$trans_depth;
+	h$tx_key = tx_key_for(info);
 	h$sensor_id = sensor_id;
 	h$is_orig = is_orig;
 	h$entity_seq = seq;
@@ -2166,7 +2405,12 @@ event http_entity_data(c: connection, is_orig: bool, length: count, data: string
 	if ( ! c?$http )
 		return;
 
-	local info = entity_info(c, is_orig);
+	local info = resolve_entity_info(c, is_orig);
+	if ( is_phantom_info(info) )
+		{
+		drop_phantom_pending(c, info, is_orig);
+		return;
+		}
 	ensure_info_state(info);
 
 	# 100/103 响应体（正常为空）不进入最终事务的哈希/前缀；101 是最终升级响应。
@@ -2215,25 +2459,42 @@ event http_event(c: connection, event_type: string, detail: string) &priority=0
 	if ( ! c?$http )
 		return;
 
-	if ( ! c$http?$http_events )
-		c$http$http_events = vector();
+	local info = active_info(c);
+	if ( is_phantom_info(info) )
+		return;
+	ensure_info_state(info);
 
-	if ( |c$http$http_events| < max_events )
+	if ( ! info?$http_events )
+		info$http_events = vector();
+
+	if ( |info$http_events| < max_events )
 		{
 		local det = detail;
 		if ( |det| > max_event_detail_bytes )
 			det = sub_bytes(det, 0, max_event_detail_bytes);
-		c$http$http_events += fmt("%s: %s", event_type, det);
+		info$http_events += fmt("%s: %s", event_type, det);
 		}
 	}
 
 event http_message_done(c: connection, is_orig: bool, stat: http_message_stat) &priority=0
 	{
-	if ( ! ensure_state(c) )
+	if ( ! c?$http )
 		return;
 
-	local st = c$http$galaxy_state;
-	local d = dir_state(c, is_orig);
+	# base's +5 set_state() may create a phantom Info if a delayed message_done
+	# arrives after the matching pending entry was logged/deleted (early
+	# response / 100-continue / 413 / multipart). Resolve the cached original
+	# first; never write body stats into a phantom.
+	local cached = resolve_entity_info(c, is_orig);
+	if ( is_phantom_info(cached) )
+		{
+		drop_phantom_pending(c, cached, is_orig);
+		return;
+		}
+
+	ensure_info_state(cached);
+	local st = cached$galaxy_state;
+	local d = dir_state_rec(cached, is_orig);
 
 	d$body_done = T;
 	d$body_done_ts = network_time();
@@ -2247,16 +2508,14 @@ event http_message_done(c: connection, is_orig: bool, stat: http_message_stat) &
 
 	if ( is_orig )
 		{
-		# 服务器提前响应导致 ext 已写完时，请求方向可能在此后才 done；
-		# 此时不再更新 ext，但可释放此前保留的请求侧状态。
-		if ( st$ext_written )
-			st$req = DirState();
+		# Keep the original Info state after an early response so the late
+		# request completion is not lost; it must not be reset into a phantom.
 		clear_entity_info(c, T);
 		return;
 		}
 
-	if ( c$http?$status_code && is_1xx(c$http$status_code) &&
-	     c$http$status_code != 101 )
+	if ( cached?$status_code && is_1xx(cached$status_code) &&
+	     cached$status_code != 101 )
 		{
 		# 100/103 结束：丢弃其响应侧累积，最终响应会重新开始。
 		st$resp = DirState();
@@ -2264,8 +2523,19 @@ event http_message_done(c: connection, is_orig: bool, stat: http_message_stat) &
 		return;
 		}
 
-	c$http$done_ts = network_time();
-	write_txn(c$http);
+	cached$done_ts = network_time();
+
+	# 101 is a final upgrade response. Its ext/auth must be written with the
+	# main http.log row at connection finalize; writing here would make the
+	# subrows visible hours before the delayed main row. Flink must not drop
+	# 101 rows solely because informational=T: L1 has no informational field.
+	if ( cached$status_code == 101 )
+		{
+		clear_entity_info(c, F);
+		return;
+		}
+
+	write_txn(cached);
 	clear_entity_info(c, F);
 	}
 

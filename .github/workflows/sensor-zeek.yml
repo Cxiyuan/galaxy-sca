@@ -6,10 +6,14 @@ on:
     paths:
       - "sensor/docker/zeek/**"
       - ".github/workflows/sensor-zeek.yml"
+      - ".github/workflows/qa-zeek.yml"
+      - ".qa/zeek-static-contract.sh"
   pull_request:
     paths:
       - "sensor/docker/zeek/**"
       - ".github/workflows/sensor-zeek.yml"
+      - ".github/workflows/qa-zeek.yml"
+      - ".qa/zeek-static-contract.sh"
   workflow_dispatch:
 
 permissions:
@@ -76,13 +80,24 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
       packages: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Download QA-tested image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: zeek-image
+          path: dist/zeek-image
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Load QA-tested image
+        run: |
+          tar="$(find dist/zeek-image -type f -name zeek-image.tar | head -n 1)"
+          test -n "$tar"
+          docker load -i "$tar"
+          tag="$(find dist/zeek-image -type f -name image-tag.txt -exec cat {} \; | head -n 1)"
+          test -n "$tag"
+          docker image inspect "$tag" >/dev/null
+          printf 'LOCAL_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
 
       - name: Compute image reference
         id: image
@@ -99,43 +114,34 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate image metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ steps.image.outputs.ref }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=short
-
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: sensor/docker/zeek
-          file: sensor/docker/zeek/Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=sensor-zeek
-          cache-to: type=gha,scope=sensor-zeek,mode=max
-
-      - name: Write image digest
+      - name: Tag and push QA-tested image
         env:
           IMAGE_REF: ${{ steps.image.outputs.ref }}
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          if [ -z "$IMAGE_DIGEST" ]; then
-            echo "ERROR: build-push-action did not return an image digest" >&2
+          sha_short="${GITHUB_SHA:0:7}"
+          sha_tag="${IMAGE_REF}:sha-${sha_short}"
+          tags="$sha_tag"
+          docker tag "$LOCAL_TAG" "$sha_tag"
+          if [ "${{ github.ref }}" = "refs/heads/${{ github.event.repository.default_branch }}" ]; then
+            latest_tag="${IMAGE_REF}:latest"
+            docker tag "$LOCAL_TAG" "$latest_tag"
+            tags="$tags $latest_tag"
+          fi
+          for t in $tags; do
+            docker push "$t"
+          done
+          repo_digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$sha_tag")"
+          digest="${repo_digest#*@}"
+          if [ -z "$digest" ]; then
+            echo "ERROR: pushed image has no repo digest" >&2
             exit 1
           fi
           mkdir -p dist
           {
             printf 'image: %s\n' "$IMAGE_REF"
-            printf 'digest: %s\n' "$IMAGE_DIGEST"
-            printf 'ref: %s@%s\n' "$IMAGE_REF" "$IMAGE_DIGEST"
-            printf 'tags:\n%s\n' "$IMAGE_TAGS"
+            printf 'digest: %s\n' "$digest"
+            printf 'ref: %s@%s\n' "$IMAGE_REF" "$digest"
+            printf 'tags:\n%s\n' "$tags"
           } > dist/sensor-zeek-image-digest.txt
           cat dist/sensor-zeek-image-digest.txt
 
