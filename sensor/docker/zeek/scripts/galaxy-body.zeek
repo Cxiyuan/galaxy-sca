@@ -1954,14 +1954,14 @@ event zeek_done() &priority=0
 		return;
 
 	local ids: vector of string = vector();
-	for ( id in body_rt )
-		ids += id;
+	for ( bid in body_rt )
+		ids += bid;
 
 	for ( i in ids )
 		{
 		local id = ids[i];
 		if ( id !in body_rt || id !in body_meta )
-			continue;
+			next;
 
 		local rt = body_rt[id];
 		local m = body_meta[id];
@@ -1975,7 +1975,7 @@ event zeek_done() &priority=0
 			m$retryable = T;
 			m$warnings = add_warning(m$warnings, "shutdown");
 			log_final(id, m);
-			continue;
+			next;
 			}
 
 		local sha = m$body_sha256;

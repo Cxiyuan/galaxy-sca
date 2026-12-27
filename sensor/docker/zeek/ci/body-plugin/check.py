@@ -103,6 +103,8 @@ def main() -> int:
     require("%(): " not in bif, "zero-argument BIF must use %(%): syntax, not %()")
     require(re.search(r"(?<![\w])timeout\s*:\s*interval", src["body_zeek"]) is None,
             "galaxy-body must not use reserved word 'timeout' as an identifier")
+    require(re.search(r"(?m)^\s*continue\s*;", src["body_zeek"]) is None,
+            "Zeek loops use 'next;', not 'continue;'")
 
     # --- C++ wire contract --------------------------------------------------
     writer_h = src["writer_h"]
