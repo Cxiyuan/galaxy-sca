@@ -338,6 +338,33 @@ func TestHealthCollectZeekFindsSpoolLogger(t *testing.T) {
 	}
 }
 
+func TestHealthCollectZeekSkipsBrokenCurrentSymlink(t *testing.T) {
+	logDir := t.TempDir()
+	state := t.TempDir()
+	spoolDir := filepath.Join(state, "zeek", "spool", "logger-1")
+	if err := os.MkdirAll(spoolDir, 0o755); err != nil {
+		t.Fatalf("mkdir spool: %v", err)
+	}
+	path := filepath.Join(spoolDir, "capture_loss.log")
+	writeHealthZeekLog(t, path, 6, 600, 0.06)
+	if err := os.Symlink("/var/lib/zeek/spool/logger-1", filepath.Join(logDir, "current")); err != nil {
+		t.Fatalf("create current symlink: %v", err)
+	}
+
+	cfg := healthTestConfig(logDir, state)
+	report := collectHealthWithConfig(t, cfg,
+		healthFixture(t, "health_suricata_counters.json"),
+		healthFixture(t, "health_ethtool_stats.txt"),
+	)
+
+	if !report.Zeek.Available {
+		t.Fatalf("Zeek.Available = false, err = %q", report.Zeek.Err)
+	}
+	if report.Zeek.Source != path {
+		t.Errorf("Zeek.Source = %q, want %q (broken current link must be skipped)", report.Zeek.Source, path)
+	}
+}
+
 func TestHealthCollectZeekReadsGzipArchive(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "capture_loss.2026-12-27-00-00-00.log.gz")

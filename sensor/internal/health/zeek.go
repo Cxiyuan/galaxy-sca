@@ -130,8 +130,8 @@ func findCaptureLoss(roots []string) (string, error) {
 
 		walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
-				//nolint:nilerr // best-effort scan: skip an unreadable subtree; another root may contain the log
-				return nil
+				// Skip an unreadable subtree; another root may contain the log.
+				return filepath.SkipDir
 			}
 			if entry.IsDir() {
 				return nil
@@ -148,8 +148,8 @@ func findCaptureLoss(roots []string) (string, error) {
 			}
 			info, err := entry.Info()
 			if err != nil {
-				//nolint:nilerr // best-effort scan: skip an unreadable candidate file
-				return nil
+				// Skip the containing directory; another candidate or root may work.
+				return filepath.SkipDir
 			}
 			modTime := info.ModTime()
 			if best == "" || modTime.After(bestTime) ||
