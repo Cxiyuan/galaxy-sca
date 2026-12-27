@@ -1,0 +1,9 @@
+id: go-not-implemented
+valid:
+  - |
+    package sample
+    func f() { panic("boom") }
+invalid:
+  - |
+    package sample
+    func f() { panic("not implemented") }

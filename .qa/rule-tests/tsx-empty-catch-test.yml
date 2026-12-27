@@ -1,0 +1,9 @@
+id: tsx-empty-catch
+valid:
+  - |
+    const view = <div>{value}</div>
+    try { run() } catch (error) { report(error) }
+invalid:
+  - |
+    const view = <div>{value}</div>
+    try { run() } catch (error) {}

@@ -13,7 +13,7 @@ import (
 	"github.com/Cxiyuan/galaxy-sca/sensor/internal/model"
 )
 
-var exampleConfigPath = filepath.Join("..", "..", "deploy", "collector.yaml.example")
+var exampleConfigPath = filepath.Join("..", "..", "interface", "deploy", "collector.yaml.example")
 
 func TestLoadExample(t *testing.T) {
 	cfg, err := Load(exampleConfigPath)

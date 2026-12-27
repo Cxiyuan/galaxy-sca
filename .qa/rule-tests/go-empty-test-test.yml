@@ -1,0 +1,9 @@
+id: go-empty-test
+valid:
+  - |
+    package sample
+    func TestX(t *testing.T) { t.Fatal("x") }
+invalid:
+  - |
+    package sample
+    func TestX(t *testing.T) {}

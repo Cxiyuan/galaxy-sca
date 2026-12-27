@@ -1,0 +1,16 @@
+id: tsx-empty-catch
+language: Tsx
+severity: error
+message: Empty catch block silently discards an exception.
+note: Handle the failure, rethrow it, or add a documented best-effort branch.
+files:
+  - "**/*.tsx"
+ignores:
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "**/*.test.tsx"
+rule:
+  kind: catch_clause
+  has:
+    field: body
+    regex: '^\{\s*\}$'

@@ -1,0 +1,16 @@
+id: go-ignored-error
+language: Go
+severity: error
+message: Error value assigned to the blank identifier.
+note: Handle the error, or add a documented best-effort comment and an inline ast-grep waiver.
+files:
+  - "**/*.go"
+ignores:
+  - "**/*_test.go"
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  pattern: _ = $EXPR
+constraints:
+  EXPR:
+    regex: '(?i)err'

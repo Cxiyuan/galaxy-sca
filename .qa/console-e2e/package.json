@@ -1,0 +1,13 @@
+{
+  "name": "galaxy-console-qa-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:e2e": "playwright test tests/e2e.spec.ts",
+    "test:csp": "playwright test tests/csp.spec.ts",
+    "install:browsers": "playwright install --with-deps chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

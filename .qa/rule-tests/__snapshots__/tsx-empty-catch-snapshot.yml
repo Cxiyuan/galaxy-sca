@@ -1,0 +1,12 @@
+id: tsx-empty-catch
+snapshots:
+  "const view = <div>{value}</div>\ntry { run() } catch (error) {}\n":
+    labels:
+    - source: catch (error) {}
+      style: primary
+      start: 46
+      end: 62
+    - source: "{}"
+      style: secondary
+      start: 60
+      end: 62

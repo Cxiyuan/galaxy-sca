@@ -1,0 +1,12 @@
+id: shell-eval
+language: Bash
+severity: warning
+message: eval executes dynamically constructed shell code.
+note: Prefer an explicit command or an argument array.
+files:
+  - "**/*.sh"
+ignores:
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  pattern: eval $CMD

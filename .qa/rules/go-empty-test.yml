@@ -1,0 +1,18 @@
+id: go-empty-test
+language: Go
+severity: error
+message: Empty test function; it cannot detect a regression.
+note: Add assertions, or remove the test.
+files:
+  - "**/*_test.go"
+ignores:
+  - "**/testdata/**"
+rule:
+  all:
+    - kind: function_declaration
+    - has:
+        field: name
+        regex: '^Test'
+    - has:
+        field: body
+        regex: '^\{\s*\}$'

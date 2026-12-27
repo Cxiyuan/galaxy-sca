@@ -1,0 +1,22 @@
+id: go-silent-error-return-nil
+snapshots:
+  "package sample\nfunc f(err error) error {\n    if err != nil {\n        return nil\n    }\n    return nil\n}\n":
+    labels:
+    - source: |-
+        if err != nil {
+                return nil
+            }
+      style: primary
+      start: 45
+      end: 85
+    - source: err != nil
+      style: secondary
+      start: 48
+      end: 58
+    - source: |-
+        {
+                return nil
+            }
+      style: secondary
+      start: 59
+      end: 85

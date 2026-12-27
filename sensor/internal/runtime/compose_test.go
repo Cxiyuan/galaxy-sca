@@ -208,7 +208,7 @@ func TestDeployComposeMatchesDefaultConfig(t *testing.T) {
 		t.Fatalf("ComposeYAML(config.Default()): %v", err)
 	}
 
-	path := filepath.Join("..", "..", "deploy", "docker-compose.yaml")
+	path := filepath.Join("..", "..", "interface", "deploy", "docker-compose.yaml")
 	deploy, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)

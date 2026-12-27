@@ -1,0 +1,16 @@
+id: go-swallowed-error
+snapshots:
+  "package sample\nfunc f(err error) { if err != nil { } }\n":
+    labels:
+    - source: if err != nil { }
+      style: primary
+      start: 35
+      end: 52
+    - source: err != nil
+      style: secondary
+      start: 38
+      end: 48
+    - source: "{ }"
+      style: secondary
+      start: 49
+      end: 52

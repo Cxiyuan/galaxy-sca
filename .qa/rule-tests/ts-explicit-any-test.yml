@@ -1,0 +1,8 @@
+id: ts-explicit-any
+valid:
+  - |
+    const value: unknown = input
+    const text = String(value)
+invalid:
+  - |
+    const value = input as any

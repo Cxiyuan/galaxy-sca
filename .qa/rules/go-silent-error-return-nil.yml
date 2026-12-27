@@ -1,0 +1,20 @@
+id: go-silent-error-return-nil
+language: Go
+severity: warning
+message: Error branch returns nil, discarding the failure.
+note: Return the error, wrap it, or document why the failure is intentionally best-effort.
+files:
+  - "**/*.go"
+ignores:
+  - "**/*_test.go"
+  - "**/testdata/**"
+  - "sensor/docker/suricata/payload/**"
+rule:
+  all:
+    - kind: if_statement
+    - has:
+        field: condition
+        pattern: $ERR != nil
+    - has:
+        field: consequence
+        regex: '^\{\s*return nil\s*\}$'

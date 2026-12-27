@@ -1,0 +1,7 @@
+id: shell-silent-failure
+valid:
+  - |
+    cmd || { echo "failed" >&2; exit 1; }
+invalid:
+  - |
+    cmd || true
