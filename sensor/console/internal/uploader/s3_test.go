@@ -2,6 +2,7 @@ package uploader
 
 import (
 	"context"
+	"encoding/xml"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -166,8 +167,17 @@ func TestMultipart(t *testing.T) {
 	mu.Lock()
 	completed := completeBody
 	mu.Unlock()
-	if !strings.Contains(completed, "<PartNumber>1</PartNumber>") || !strings.Contains(completed, `"part-1"`) {
-		t.Fatalf("complete XML = %q", completed)
+	var complete struct {
+		Parts []struct {
+			PartNumber int    `xml:"PartNumber"`
+			ETag       string `xml:"ETag"`
+		} `xml:"Part"`
+	}
+	if err := xml.Unmarshal([]byte(completed), &complete); err != nil {
+		t.Fatalf("complete XML = %q: %v", completed, err)
+	}
+	if len(complete.Parts) != 1 || complete.Parts[0].PartNumber != 1 || complete.Parts[0].ETag != `"part-1"` {
+		t.Fatalf("complete XML = %q, parsed = %+v", completed, complete)
 	}
 }
 
