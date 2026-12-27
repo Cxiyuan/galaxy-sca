@@ -1,0 +1,646 @@
+{
+  "schema_version": 3,
+  "name": "galaxy-sca-suricata-rules",
+  "source_url": "https://rules.emergingthreats.net/open/suricata/emerging.rules.tar.gz",
+  "source_md5": "5a280232523242d34bf4081a6b1a2b56",
+  "et_open_version": "11363",
+  "build_timestamp": "2026-12-27T07:34:52Z",
+  "ruleset_version": "et-open-11363-df60daf20249-94d360a6",
+  "aggregate": {
+    "file": "suricata.rules",
+    "sha256": "df60daf202497b9aa63eb8e94505ff22c571f28613a62144c60e2436a820b6bb",
+    "bytes": 27312930,
+    "rule_count": 38837
+  },
+  "classification": {
+    "file": "classification.config",
+    "sha256": "94d360a6a9b47e4d5658b1bf9050407fff8317f47c295c8a801dbc3ecc982bad"
+  },
+  "rule_actions": {
+    "alert": 38837
+  },
+  "cve": {
+    "index_json": "CVE-INDEX.json",
+    "index_markdown": "CVE-INDEX.md",
+    "rules_with_cve": 5946,
+    "unique_cve_count": 2513,
+    "cve_rule_relations": 6287
+  },
+  "total_rules": 38837,
+  "non_alert_rules_removed": 0,
+  "category_count": 15,
+  "total_files_written": 38,
+  "categories": {
+    "01-恶意软件": {
+      "total_rules": 20217,
+      "files_total": 3,
+      "files_written": 3,
+      "files": {
+        "emerging-malware.rules": {
+          "rules": 19569,
+          "active_alert_rules": 19577,
+          "informational_removed": 8,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-adware_pup.rules": {
+          "rules": 641,
+          "active_alert_rules": 678,
+          "informational_removed": 37,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-worm.rules": {
+          "rules": 7,
+          "active_alert_rules": 8,
+          "informational_removed": 1,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "02-移动恶意软件": {
+      "total_rules": 1146,
+      "files_total": 1,
+      "files_written": 1,
+      "files": {
+        "emerging-mobile_malware.rules": {
+          "rules": 1146,
+          "active_alert_rules": 1146,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "03-漏洞利用": {
+      "total_rules": 4701,
+      "files_total": 4,
+      "files_written": 4,
+      "files": {
+        "emerging-exploit.rules": {
+          "rules": 1744,
+          "active_alert_rules": 1747,
+          "informational_removed": 3,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-exploit_kit.rules": {
+          "rules": 2718,
+          "active_alert_rules": 2718,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-activex.rules": {
+          "rules": 182,
+          "active_alert_rules": 182,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-shellcode.rules": {
+          "rules": 57,
+          "active_alert_rules": 57,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "04-攻击响应": {
+      "total_rules": 669,
+      "files_total": 1,
+      "files_written": 1,
+      "files": {
+        "emerging-attack_response.rules": {
+          "rules": 669,
+          "active_alert_rules": 688,
+          "informational_removed": 19,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "05-Web应用攻击": {
+      "total_rules": 6960,
+      "files_total": 3,
+      "files_written": 3,
+      "files": {
+        "emerging-web_server.rules": {
+          "rules": 683,
+          "active_alert_rules": 721,
+          "informational_removed": 38,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-web_specific_apps.rules": {
+          "rules": 6105,
+          "active_alert_rules": 6116,
+          "informational_removed": 11,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-sql.rules": {
+          "rules": 172,
+          "active_alert_rules": 191,
+          "informational_removed": 19,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "06-Web客户端攻击": {
+      "total_rules": 683,
+      "files_total": 2,
+      "files_written": 2,
+      "files": {
+        "emerging-web_client.rules": {
+          "rules": 467,
+          "active_alert_rules": 475,
+          "informational_removed": 8,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-user_agents.rules": {
+          "rules": 216,
+          "active_alert_rules": 281,
+          "informational_removed": 65,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "07-钓鱼攻击": {
+      "total_rules": 2953,
+      "files_total": 1,
+      "files_written": 1,
+      "files": {
+        "emerging-phishing.rules": {
+          "rules": 2953,
+          "active_alert_rules": 2954,
+          "informational_removed": 1,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "08-命令与控制": {
+      "total_rules": 114,
+      "files_total": 2,
+      "files_written": 2,
+      "files": {
+        "emerging-dns.rules": {
+          "rules": 15,
+          "active_alert_rules": 26,
+          "informational_removed": 11,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-ja3.rules": {
+          "rules": 99,
+          "active_alert_rules": 102,
+          "informational_removed": 3,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "09-僵尸网络与恶意IP": {
+      "total_rules": 440,
+      "files_total": 6,
+      "files_written": 6,
+      "files": {
+        "botcc.rules": {
+          "rules": 5,
+          "active_alert_rules": 5,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "ciarmy.rules": {
+          "rules": 300,
+          "active_alert_rules": 300,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "compromised.rules": {
+          "rules": 62,
+          "active_alert_rules": 62,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "dshield.rules": {
+          "rules": 1,
+          "active_alert_rules": 1,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "drop.rules": {
+          "rules": 71,
+          "active_alert_rules": 71,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "threatview_CS_c2.rules": {
+          "rules": 1,
+          "active_alert_rules": 1,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "10-扫描探测": {
+      "total_rules": 98,
+      "files_total": 1,
+      "files_written": 1,
+      "files": {
+        "emerging-scan.rules": {
+          "rules": 98,
+          "active_alert_rules": 286,
+          "informational_removed": 188,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "11-拒绝服务": {
+      "total_rules": 59,
+      "files_total": 1,
+      "files_written": 1,
+      "files": {
+        "emerging-dos.rules": {
+          "rules": 59,
+          "active_alert_rules": 59,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "12-协议与服务攻击": {
+      "total_rules": 147,
+      "files_total": 10,
+      "files_written": 9,
+      "files": {
+        "emerging-ftp.rules": {
+          "rules": 54,
+          "active_alert_rules": 58,
+          "informational_removed": 4,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-imap.rules": {
+          "rules": 17,
+          "active_alert_rules": 17,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-netbios.rules": {
+          "rules": 36,
+          "active_alert_rules": 392,
+          "informational_removed": 356,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-pop3.rules": {
+          "rules": 9,
+          "active_alert_rules": 9,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-rpc.rules": {
+          "rules": 6,
+          "active_alert_rules": 83,
+          "informational_removed": 77,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-smtp.rules": {
+          "rules": 12,
+          "active_alert_rules": 17,
+          "informational_removed": 5,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-snmp.rules": {
+          "rules": 3,
+          "active_alert_rules": 16,
+          "informational_removed": 13,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-telnet.rules": {
+          "rules": 8,
+          "active_alert_rules": 8,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-tftp.rules": {
+          "rules": 2,
+          "active_alert_rules": 13,
+          "informational_removed": 11,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-voip.rules": {
+          "rules": 0,
+          "active_alert_rules": 16,
+          "informational_removed": 16,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": false
+        }
+      }
+    },
+    "13-工控系统攻击": {
+      "total_rules": 82,
+      "files_total": 1,
+      "files_written": 1,
+      "files": {
+        "emerging-scada.rules": {
+          "rules": 82,
+          "active_alert_rules": 90,
+          "informational_removed": 8,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "14-挖矿与加密货币滥用": {
+      "total_rules": 21,
+      "files_total": 1,
+      "files_written": 1,
+      "files": {
+        "emerging-coinminer.rules": {
+          "rules": 21,
+          "active_alert_rules": 25,
+          "informational_removed": 4,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    },
+    "15-其他威胁": {
+      "total_rules": 547,
+      "files_total": 2,
+      "files_written": 2,
+      "files": {
+        "emerging-current_events.rules": {
+          "rules": 62,
+          "active_alert_rules": 62,
+          "informational_removed": 0,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        },
+        "emerging-hunting.rules": {
+          "rules": 485,
+          "active_alert_rules": 1468,
+          "informational_removed": 983,
+          "non_alert_rules_removed": 0,
+          "duplicate_sids_removed": 0,
+          "missing_sid_rules": 0,
+          "unexpected_lines": 0,
+          "written": true
+        }
+      }
+    }
+  },
+  "excluded_categories": [
+    {
+      "file": "emerging-info.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-icmp_info.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-policy.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-chat.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-games.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-p2p.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-inappropriate.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-retired.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-deleted.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-misc.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "emerging-icmp.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "tor.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    },
+    {
+      "file": "botcc.portgrouped.rules",
+      "reason": "informational or non-threat category",
+      "present_in_tarball": true
+    }
+  ],
+  "skipped_empty_categories": [],
+  "skipped_empty_source_files": [
+    "emerging-voip.rules"
+  ],
+  "missing_mapped_source_files": [],
+  "filters": {
+    "mode": "passive-ids",
+    "allowed_rule_actions": [
+      "alert"
+    ],
+    "excluded_rule_actions": [
+      "pass",
+      "drop",
+      "reject",
+      "rejectsrc",
+      "rejectdst",
+      "rejectboth"
+    ],
+    "blocking_actions_reason": "Suricata captures through AF_PACKET as a passive IDS and cannot block or reject traffic",
+    "active_rule_prefix": "alert ",
+    "disabled_rules_included": false,
+    "excluded_signature_severity": [
+      "Informational"
+    ],
+    "kept_signature_severity": [
+      "Major",
+      "Critical",
+      "Minor",
+      "Unknown",
+      "absent"
+    ],
+    "excluded_source_files": [
+      "emerging-info.rules",
+      "emerging-icmp_info.rules",
+      "emerging-policy.rules",
+      "emerging-chat.rules",
+      "emerging-games.rules",
+      "emerging-p2p.rules",
+      "emerging-inappropriate.rules",
+      "emerging-retired.rules",
+      "emerging-deleted.rules",
+      "emerging-misc.rules",
+      "emerging-icmp.rules",
+      "tor.rules",
+      "botcc.portgrouped.rules"
+    ],
+    "duplicate_sid_policy": "first occurrence kept in scenario mapping order; later duplicates removed",
+    "criteria": "Only active rule lines beginning with 'alert ' are included. Active pass/drop/reject rules are removed because the sensor runs as a passive AF_PACKET IDS. Active rules whose signature_severity metadata value is Informational are removed. Disabled or commented rules and all source files outside the scenario mapping are excluded. Rule text is otherwise unchanged."
+  }
+}
