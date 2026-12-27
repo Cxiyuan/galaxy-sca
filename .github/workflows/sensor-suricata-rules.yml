@@ -16,15 +16,20 @@ on:
       - "sensor/docker/suricata/payload/**"
       - "sensor/docker/suricata/rules-image/**"
       - ".github/workflows/sensor-suricata-rules.yml"
+      - ".github/workflows/qa-suricata.yml"
+      - ".qa/suricata-*.sh"
   pull_request:
     paths:
       - "sensor/docker/suricata/payload/**"
       - "sensor/docker/suricata/rules-image/**"
       - ".github/workflows/sensor-suricata-rules.yml"
+      - ".github/workflows/qa-suricata.yml"
+      - ".qa/suricata-*.sh"
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: sensor-suricata-rules-${{ github.ref }}
@@ -130,6 +135,9 @@ jobs:
   qa:
     name: Suricata QA gate
     needs: build
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/qa-suricata.yml
     with:
       main-artifact: ""
@@ -144,6 +152,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       packages: write
     steps:
       - name: Checkout
