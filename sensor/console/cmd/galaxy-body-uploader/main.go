@@ -15,7 +15,8 @@ import (
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "galaxy-body-uploader:", err)
+		// Best effort: stderr is the last-resort error channel.
+		fmt.Fprintln(os.Stderr, "galaxy-body-uploader:", err)
 		os.Exit(1)
 	}
 }

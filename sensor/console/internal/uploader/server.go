@@ -234,7 +234,8 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		return WriteFrame(conn, frame)
 	}
 	sendAbort := func(id, reason string, cause error) {
-		_ = send(FrameAbort, id, Abort{
+		// Best effort: the connection is about to close after a protocol error.
+		send(FrameAbort, id, Abort{
 			BodyID:    id,
 			Reason:    reason,
 			Error:     errString(cause),
