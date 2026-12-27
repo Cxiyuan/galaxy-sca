@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/model"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/model"
 )
 
 type dirSpec struct {
@@ -87,7 +87,8 @@ func checkDirWritable(path string) error {
 	}
 }
 
-func createLogStateDirs(cfg *model.Config, rep *report) {
+func createLogStateDirs(cfg *model.Config, res *Result, rep *report) {
+	before := len(rep.failures)
 	for _, dir := range configuredDirs(cfg) {
 		path := strings.TrimSpace(dir.path)
 		if path == "" {
@@ -97,5 +98,8 @@ func createLogStateDirs(cfg *model.Config, rep *report) {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			rep.failf("%s: create directory %q: %v", dir.field, path, err)
 		}
+	}
+	if len(rep.failures) == before {
+		res.Applied = append(res.Applied, "created log/state directories")
 	}
 }

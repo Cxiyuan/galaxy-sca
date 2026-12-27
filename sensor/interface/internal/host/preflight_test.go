@@ -3,7 +3,6 @@ package host
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +17,10 @@ func TestPreflightSuccess(t *testing.T) {
 		t.Fatalf("Preflight() error = %v, want nil; calls:\n%s", err, strings.Join(f.calls, "\n"))
 	}
 	for _, want := range []string{
+		"sh -c command -v ip",
+		"sh -c command -v ethtool",
+		"sh -c command -v sysctl",
+		"sh -c command -v systemctl",
 		"ip -j link show dev mon0",
 		"ip -j addr show dev mon0",
 		"ip -j route show default",
@@ -31,7 +34,7 @@ func TestPreflightSuccess(t *testing.T) {
 		t.Errorf("Preflight() created %s (stat error %v); it must be read-only", cfg.Logs.Root, err)
 	}
 	for _, call := range f.calls {
-		if strings.HasPrefix(call, "ethtool -K ") || strings.HasPrefix(call, "ethtool -G ") || strings.HasPrefix(call, "ethtool -L ") || strings.HasPrefix(call, "ip link set ") || strings.HasPrefix(call, "sysctl ") {
+		if strings.HasPrefix(call, "ethtool -K ") || strings.HasPrefix(call, "ethtool -G ") || strings.HasPrefix(call, "ethtool -L ") || strings.HasPrefix(call, "ip link set ") || strings.HasPrefix(call, "sysctl -w ") || strings.HasPrefix(call, "sysctl -p ") {
 			t.Errorf("Preflight() ran a mutating command: %q", call)
 		}
 	}
@@ -41,8 +44,7 @@ func TestPreflightEmptyInterfaceNames(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Sensor.MonitorInterface = ""
 	cfg.Sensor.ManagementInterface = ""
-	f := newFakeRunner()
-	registerCPUs(f, cfg)
+	f := successRunner(t, cfg)
 
 	err := Preflight(context.Background(), cfg, f)
 	if err == nil {
@@ -69,15 +71,7 @@ func TestPreflightSkipsPromiscAndOffloadsWhenDisabled(t *testing.T) {
 	cfg.Sensor.Promisc = false
 	cfg.Sensor.DisableOffloads = false
 
-	f := newFakeRunner()
-	f.ok("ip -j link show dev mon0",
-		`[{"ifname":"mon0","mtu":9000,"operstate":"UP","flags":["UP","BROADCAST"]}]`)
-	f.ok("ip -j addr show dev mon0", "[]")
-	f.ok("ip -j route show default", "[]")
-	f.ok("ethtool -k mon0", `Features for mon0:
-rx-checksumming: on
-`)
-	registerCPUs(f, cfg)
+	f := successRunnerWithFS(t, defaultFakeFS(t))
 
 	if err := Preflight(context.Background(), cfg, f); err != nil {
 		t.Fatalf("Preflight() error = %v, want nil", err)
@@ -124,15 +118,11 @@ func TestPreflightReportsMultipleProblems(t *testing.T) {
 	cfg.Capture.CPU.Suricata = []int{2, 4}
 	cfg.Capture.IRQCPUs = []int{6}
 
-	f := newFakeRunner()
+	f := successRunner(t, cfg)
 	f.ok("ip -j link show dev mon0", readTestdata(t, "ip_link_bad.json"))
 	f.ok("ip -j addr show dev mon0", readTestdata(t, "ip_addr_with_l3.json"))
 	f.ok("ip -j route show default", readTestdata(t, "ip_route_default_mon.json"))
 	f.ok("ethtool -k mon0", readTestdata(t, "ethtool_k_mixed.txt"))
-	for _, id := range []int{0, 1, 2, 4, 6} {
-		f.ok(fmt.Sprintf("test -d /sys/devices/system/cpu/cpu%d", id), "")
-	}
-	f.fail("test -d /sys/devices/system/cpu/cpu9", errors.New("exit status 1"))
 
 	// No configured directory exists, and the nearest existing ancestor (the
 	// temporary root) has no write bit, so every directory is uncreatable.
@@ -161,6 +151,7 @@ func TestPreflightReportsMultipleProblems(t *testing.T) {
 		"capture.cpu.zeek: has 2 CPUs",
 		"capture.cpu.suricata: has 2 CPUs",
 		"multiple CPU groups",
+		"9 physical cores required",
 		"logs.root",
 	} {
 		if !strings.Contains(msg, want) {
@@ -174,10 +165,9 @@ func TestPreflightReportsMultipleProblems(t *testing.T) {
 
 func TestPreflightLinkMissing(t *testing.T) {
 	cfg := testConfig(t)
-	f := newFakeRunner()
+	f := successRunner(t, cfg)
 	f.fail("ip -j link show dev mon0", errors.New(`Device "mon0" does not exist.`))
 	f.ok("ip -j route show default", "[]")
-	registerCPUs(f, cfg)
 
 	err := Preflight(context.Background(), cfg, f)
 	if err == nil {

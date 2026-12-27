@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/execx"
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/model"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/execx"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/model"
 )
 
 func checkInterfaceConfig(cfg *model.Config, rep *report) {
@@ -225,7 +225,7 @@ func decodeIPJSON(data []byte, dst any) error {
 	}
 }
 
-func checkCPUConfig(ctx context.Context, cfg *model.Config, r execx.Runner, rep *report) {
+func checkCPUConfig(cfg *model.Config, hostCPUs []int, rep *report) {
 	cpu := cfg.Capture.CPU
 
 	if cfg.Capture.Workers < 1 {
@@ -236,6 +236,9 @@ func checkCPUConfig(ctx context.Context, cfg *model.Config, r execx.Runner, rep 
 	}
 	if len(cpu.Suricata) != cfg.Capture.Workers {
 		rep.failf("capture.cpu.suricata: has %d CPUs, expected capture.workers=%d", len(cpu.Suricata), cfg.Capture.Workers)
+	}
+	if len(cfg.Capture.IRQCPUs) == 0 {
+		rep.failf("capture.irq_cpus: must not be empty; expected at least one CPU for monitor interface IRQs")
 	}
 
 	groups := []struct {
@@ -248,6 +251,12 @@ func checkCPUConfig(ctx context.Context, cfg *model.Config, r execx.Runner, rep 
 		{field: "capture.irq_cpus", cpus: cfg.Capture.IRQCPUs},
 	}
 
+	existing := make(map[int]bool, len(hostCPUs))
+	for _, id := range hostCPUs {
+		existing[id] = true
+	}
+	checkExistence := len(hostCPUs) > 0
+
 	checked := make(map[int]bool)
 	for _, group := range groups {
 		for _, id := range group.cpus {
@@ -259,9 +268,8 @@ func checkCPUConfig(ctx context.Context, cfg *model.Config, r execx.Runner, rep 
 				continue
 			}
 			checked[id] = true
-			path := "/sys/devices/system/cpu/cpu" + strconv.Itoa(id)
-			if _, err := r.Run(ctx, "test", "-d", path); err != nil {
-				rep.failf("%s: CPU %d does not exist (test -d %s): %v", group.field, id, path, err)
+			if checkExistence && !existing[id] {
+				rep.failf("%s: CPU %d does not exist (not listed in %s)", group.field, id, cpuRoot)
 			}
 		}
 	}

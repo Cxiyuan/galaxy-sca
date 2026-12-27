@@ -13,17 +13,19 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/config"
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/execx"
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/health"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/config"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/execx"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/health"
 	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/host"
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/model"
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/render"
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/runtime"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/model"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/render"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/runtime"
 )
 
 const defaultConfigPath = "/etc/galaxy-sca/collector.yaml"
@@ -62,6 +64,12 @@ func run(argv []string) int {
 		err = cmdUp(ctx, args)
 	case "down":
 		err = cmdDown(ctx, args)
+	case "restart":
+		err = cmdRestart(ctx, args)
+	case "ps":
+		return cmdPs(ctx, args)
+	case "logs":
+		return cmdLogs(ctx, args)
 	case "status":
 		return cmdStatus(ctx, args)
 	case "version":
@@ -97,11 +105,17 @@ Commands:
   rules      Sync the Suricata rules image into the shared volume
   up         Render, then start Zeek and Suricata
   down       Stop the sensor containers
+  restart    Re-render configuration and restart the sensor containers
+  ps         List sensor containers (--json for machine-readable output)
+  logs       Show logs: logs <zeek|suricata|rules-sync> [--tail N]
   status     Report capture health (exit 1 when unhealthy)
   version    Print the build version
 
 Common flags:
   -config path   Collector YAML (default %s or $GALAXY_COLLECTOR_CONFIG)
+
+Logs flags:
+  --tail N       Number of lines from the end of the logs (default 200)
 `, defaultConfigPath)
 }
 
@@ -146,7 +160,10 @@ func cmdCheck(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if err := host.Preflight(ctx, cfg, execx.OSRunner{}); err != nil {
+	res, err := host.Inspect(ctx, cfg, execx.OSRunner{})
+	printHostOS(res)
+	printHostWarnings(res)
+	if err != nil {
 		return err
 	}
 
@@ -176,11 +193,42 @@ func cmdPrepare(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if err := host.Prepare(ctx, cfg, execx.OSRunner{}); err != nil {
+	res, err := host.Apply(ctx, cfg, execx.OSRunner{})
+	printHostOS(res)
+	printHostApplied(res)
+	printHostWarnings(res)
+	if err != nil {
 		return err
 	}
 
 	fmt.Println("prepare: OK")
+	return nil
+}
+
+func cmdRestart(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("restart", flag.ContinueOnError)
+	path, err := configPath(fs, args)
+	if err != nil {
+		return err
+	}
+
+	cfg, err := loadConfig(path)
+	if err != nil {
+		return err
+	}
+
+	// Refresh engine configuration and docker-compose.yaml before restarting
+	// so a config change between up and restart is not silently ignored.
+	if err := renderAll(cfg); err != nil {
+		return err
+	}
+
+	mgr := runtime.New(cfg, execx.OSRunner{})
+	if err := mgr.Restart(ctx); err != nil {
+		return err
+	}
+
+	fmt.Println("restart: OK")
 	return nil
 }
 
@@ -271,6 +319,188 @@ func cmdDown(ctx context.Context, args []string) error {
 	return nil
 }
 
+// cmdPs is informational: it exits 0 even when containers are stopped or
+// missing. Only configuration and docker/compose failures are non-zero.
+func cmdPs(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("ps", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print JSON")
+
+	path, err := configPath(fs, args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "galaxy-collector ps: %v\n", err)
+		return 2
+	}
+
+	cfg, err := loadConfig(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "galaxy-collector ps: %v\n", err)
+		return 1
+	}
+
+	statuses, err := runtime.New(cfg, execx.OSRunner{}).Status(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "galaxy-collector ps: %v\n", err)
+		return 1
+	}
+
+	if *asJSON {
+		if statuses == nil {
+			statuses = []runtime.ContainerStatus{}
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(statuses); err != nil {
+			fmt.Fprintf(os.Stderr, "galaxy-collector ps: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	printPS(statuses)
+	return 0
+}
+
+func printPS(statuses []runtime.ContainerStatus) {
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "SERVICE\tNAME\tSTATE\tHEALTH\tEXIT")
+	for _, s := range statuses {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\n",
+			dashIfEmpty(s.Service), dashIfEmpty(s.Name), dashIfEmpty(s.State),
+			dashIfEmpty(s.Health), s.ExitCode)
+	}
+	_ = w.Flush()
+}
+
+func dashIfEmpty(v string) string {
+	if v == "" {
+		return "-"
+	}
+	return v
+}
+
+func cmdLogs(ctx context.Context, args []string) int {
+	path, service, tail, err := parseLogsArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "galaxy-collector logs: %v\n", err)
+		return 2
+	}
+
+	cfg, err := loadConfig(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "galaxy-collector logs: %v\n", err)
+		return 1
+	}
+
+	out, err := runtime.New(cfg, execx.OSRunner{}).Logs(ctx, service, tail)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "galaxy-collector logs: %v\n", err)
+		return 1
+	}
+
+	if len(out) > 0 {
+		if _, err := os.Stdout.Write(out); err != nil {
+			fmt.Fprintf(os.Stderr, "galaxy-collector logs: write output: %v\n", err)
+			return 1
+		}
+	}
+
+	return 0
+}
+
+// logServices is the frozen whitelist accepted by the logs command.
+var logServices = map[string]bool{
+	"zeek":       true,
+	"suricata":   true,
+	"rules-sync": true,
+}
+
+// parseLogsArgs hand-parses flags because the standard flag package stops at
+// the first positional argument; logs must accept both "logs zeek --tail 50"
+// and "logs --tail 50 zeek". It also supports -config/--config.
+func parseLogsArgs(args []string) (string, string, int, error) {
+	path := defaultConfigPath
+	if env := os.Getenv("GALAXY_COLLECTOR_CONFIG"); env != "" {
+		path = env
+	}
+
+	service := ""
+	haveService := false
+	tail := 200
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+
+		switch {
+		case arg == "-config" || arg == "--config":
+			if i+1 >= len(args) {
+				return "", "", 0, fmt.Errorf("%s requires a value", arg)
+			}
+			i++
+			path = args[i]
+		case strings.HasPrefix(arg, "-config="):
+			path = strings.TrimPrefix(arg, "-config=")
+		case strings.HasPrefix(arg, "--config="):
+			path = strings.TrimPrefix(arg, "--config=")
+
+		case arg == "-tail" || arg == "--tail":
+			if i+1 >= len(args) {
+				return "", "", 0, fmt.Errorf("%s requires a value", arg)
+			}
+			i++
+			n, err := parseLogTail(args[i])
+			if err != nil {
+				return "", "", 0, err
+			}
+			tail = n
+		case strings.HasPrefix(arg, "-tail="):
+			n, err := parseLogTail(strings.TrimPrefix(arg, "-tail="))
+			if err != nil {
+				return "", "", 0, err
+			}
+			tail = n
+		case strings.HasPrefix(arg, "--tail="):
+			n, err := parseLogTail(strings.TrimPrefix(arg, "--tail="))
+			if err != nil {
+				return "", "", 0, err
+			}
+			tail = n
+
+		case strings.HasPrefix(arg, "-"):
+			return "", "", 0, fmt.Errorf("unknown flag %q", arg)
+
+		default:
+			if haveService {
+				return "", "", 0, fmt.Errorf("unexpected argument %q", arg)
+			}
+			service = arg
+			haveService = true
+		}
+	}
+
+	if !haveService {
+		return "", "", 0, fmt.Errorf("service required (one of zeek, suricata, rules-sync)")
+	}
+	if !logServices[service] {
+		return "", "", 0, fmt.Errorf("invalid service %q (want zeek, suricata, or rules-sync)", service)
+	}
+	if path == "" {
+		return "", "", 0, fmt.Errorf("--config path must not be empty")
+	}
+
+	return path, service, tail, nil
+}
+
+func parseLogTail(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid --tail value %q", value)
+	}
+	if n < 1 {
+		return 0, fmt.Errorf("--tail must be a positive integer, got %d", n)
+	}
+	return n, nil
+}
+
 func cmdStatus(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print JSON")
@@ -329,6 +559,32 @@ func printStatus(r health.Report) {
 	}
 	for _, e := range r.Errors {
 		fmt.Printf("error:    %s\n", e)
+	}
+}
+
+// printHostOS always reports the detected platform, including when Inspect or
+// Apply fails partway, so operators can see what the collector saw.
+func printHostOS(res host.Result) {
+	name := strings.TrimSpace(res.OSName)
+	if name == "" {
+		name = "unknown"
+	}
+	family := strings.TrimSpace(res.OSFamily)
+	if family == "" {
+		family = "unknown"
+	}
+	fmt.Printf("os: %s (%s)\n", name, family)
+}
+
+func printHostApplied(res host.Result) {
+	for _, step := range res.Applied {
+		fmt.Printf("applied: %s\n", step)
+	}
+}
+
+func printHostWarnings(res host.Result) {
+	for _, warning := range res.Warnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", warning)
 	}
 }
 

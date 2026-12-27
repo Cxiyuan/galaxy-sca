@@ -4,7 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/execx"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/execx"
+	"github.com/Cxiyuan/galaxy-sca/sensor/internal/model"
 )
 
 // offloadFeature maps the short name accepted by `ethtool -K` to the names
@@ -103,8 +104,10 @@ func checkMonitorOffloads(ctx context.Context, r execx.Runner, monitor string, r
 	}
 }
 
-func prepareOffloads(ctx context.Context, cfg *model.Config, r execx.Runner, rep *report) {
+func prepareOffloads(ctx context.Context, cfg *model.Config, r execx.Runner, res *Result, rep *report) {
 	monitor := cfg.Sensor.MonitorInterface
+	before := len(rep.failures)
+
 	out, err := r.Run(ctx, "ethtool", "-k", monitor)
 	if err != nil {
 		rep.failf("ethtool -k %s: %v", monitor, err)
@@ -130,5 +133,9 @@ func prepareOffloads(ctx context.Context, cfg *model.Config, r execx.Runner, rep
 		if _, err := r.Run(ctx, "ethtool", "-K", monitor, feature.short, "off"); err != nil {
 			rep.failf("ethtool -K %s %s off: %v", monitor, feature.short, err)
 		}
+	}
+
+	if len(rep.failures) == before {
+		res.Applied = append(res.Applied, "offloads disabled on "+monitor)
 	}
 }
