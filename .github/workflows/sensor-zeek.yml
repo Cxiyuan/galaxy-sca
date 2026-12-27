@@ -54,7 +54,8 @@ jobs:
           mkdir -p dist/zeek-image
           docker save sensor-zeek:ci -o dist/zeek-image/zeek-image.tar
           printf '%s\n' "sensor-zeek:ci" > dist/zeek-image/image-tag.txt
-          ls -lh dist/zeek-image/zeek-image.tar dist/zeek-image/image-tag.txt
+          docker image inspect --format='{{.Id}}' sensor-zeek:ci > dist/zeek-image/image-id.txt
+          ls -lh dist/zeek-image/zeek-image.tar dist/zeek-image/image-tag.txt dist/zeek-image/image-id.txt
 
       - name: Upload image artifact
         uses: actions/upload-artifact@v4
@@ -63,6 +64,7 @@ jobs:
           path: |
             dist/zeek-image/zeek-image.tar
             dist/zeek-image/image-tag.txt
+            dist/zeek-image/image-id.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -96,7 +98,13 @@ jobs:
           docker load -i "$tar"
           tag="$(find dist/zeek-image -type f -name image-tag.txt -exec cat {} \; | head -n 1)"
           test -n "$tag"
-          docker image inspect "$tag" >/dev/null
+          build_id="$(find dist/zeek-image -type f -name image-id.txt -exec cat {} \; | head -n 1)"
+          test -n "$build_id"
+          loaded_id="$(docker image inspect --format='{{.Id}}' "$tag")"
+          if [ "$build_id" != "$loaded_id" ]; then
+            echo "ERROR: loaded image ID $loaded_id does not match QA artifact ID $build_id" >&2
+            exit 1
+          fi
           printf 'LOCAL_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
 
       - name: Compute image reference
