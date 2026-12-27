@@ -19,10 +19,10 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/host"
 	"github.com/Cxiyuan/galaxy-sca/sensor/internal/config"
 	"github.com/Cxiyuan/galaxy-sca/sensor/internal/execx"
 	"github.com/Cxiyuan/galaxy-sca/sensor/internal/health"
-	"github.com/Cxiyuan/galaxy-sca/sensor/interface/internal/host"
 	"github.com/Cxiyuan/galaxy-sca/sensor/internal/model"
 	"github.com/Cxiyuan/galaxy-sca/sensor/internal/render"
 	"github.com/Cxiyuan/galaxy-sca/sensor/internal/runtime"
