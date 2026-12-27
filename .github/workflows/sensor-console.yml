@@ -9,6 +9,11 @@ on:
       - "sensor/go.mod"
       - "sensor/go.sum"
       - ".github/workflows/sensor-console.yml"
+      - ".github/workflows/qa-sensor-manager.yml"
+      - ".qa/console-*.sh"
+      - ".qa/console-e2e/**"
+      - ".qa/golangci.yml"
+      - ".qa/golangci-errcheck.yml"
   pull_request:
     paths:
       - "sensor/console/**"
@@ -16,6 +21,11 @@ on:
       - "sensor/go.mod"
       - "sensor/go.sum"
       - ".github/workflows/sensor-console.yml"
+      - ".github/workflows/qa-sensor-manager.yml"
+      - ".qa/console-*.sh"
+      - ".qa/console-e2e/**"
+      - ".qa/golangci.yml"
+      - ".qa/golangci-errcheck.yml"
   workflow_dispatch:
 
 permissions:
