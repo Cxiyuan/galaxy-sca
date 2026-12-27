@@ -12,6 +12,8 @@ on:
       - ".github/workflows/qa-sensor-manager.yml"
       - ".qa/console-*.sh"
       - ".qa/console-e2e/**"
+      - ".qa/fake-collector.sh"
+      - ".qa/job-status.py"
       - ".qa/golangci.yml"
       - ".qa/golangci-errcheck.yml"
   pull_request:
@@ -24,6 +26,8 @@ on:
       - ".github/workflows/qa-sensor-manager.yml"
       - ".qa/console-*.sh"
       - ".qa/console-e2e/**"
+      - ".qa/fake-collector.sh"
+      - ".qa/job-status.py"
       - ".qa/golangci.yml"
       - ".qa/golangci-errcheck.yml"
   workflow_dispatch:
