@@ -1,0 +1,168 @@
+name: qa-static
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-static-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SHELLCHECK_VERSION: v0.12.0
+  SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+  ACTIONLINT_VERSION: v1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  ast-grep:
+    name: ast-grep AI-smell rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Rule self-tests
+        run: npx --yes --package @ast-grep/cli@0.51.4 ast-grep test --config .qa/sgconfig.yml
+
+      - name: Scan repository
+        run: npx --yes --package @ast-grep/cli@0.51.4 ast-grep scan --config .qa/sgconfig.yml --format github .
+
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ShellCheck
+        env:
+          VERSION: ${{ env.SHELLCHECK_VERSION }}
+          SHA256: ${{ env.SHELLCHECK_SHA256 }}
+        run: |
+          archive="shellcheck-${VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/koalaman/shellcheck/releases/download/$VERSION/$archive"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-${VERSION}" >> "$GITHUB_PATH"
+
+      - name: ShellCheck errors
+        run: |
+          files=()
+          while IFS= read -r file; do
+            case "$file" in
+              */testdata/*) continue ;;
+            esac
+            files+=("$file")
+          done < <(git ls-files '*.sh')
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No shell files to check."
+            exit 0
+          fi
+          shellcheck --severity=error --format=gcc "${files[@]}"
+
+      - name: ShellCheck warnings (advisory)
+        continue-on-error: true
+        run: |
+          files=()
+          while IFS= read -r file; do
+            case "$file" in
+              */testdata/*) continue ;;
+            esac
+            files+=("$file")
+          done < <(git ls-files '*.sh')
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No shell files to check."
+            exit 0
+          fi
+          shellcheck --severity=warning --format=gcc "${files[@]}" \
+            2>&1 | tee "$GITHUB_STEP_SUMMARY" || true
+
+  workflow-lint:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install actionlint
+        env:
+          VERSION: ${{ env.ACTIONLINT_VERSION }}
+          SHA256: ${{ env.ACTIONLINT_SHA256 }}
+        run: |
+          archive="actionlint_${VERSION#v}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/$VERSION/$archive"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: actionlint
+        # ShellCheck runs as a separate job over tracked shell scripts. Keeping
+        # actionlint independent avoids blocking on inline workflow snippets
+        # whose shellcheck findings belong to the owning module CI.
+        run: actionlint .github/workflows/*.yml
+
+  codex-review:
+    name: Codex semantic review
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.ENABLE_CODEX_REVIEW == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Codex review
+        id: codex
+        uses: openai/codex-action@v1.16
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          codex-version: "0.180.0"
+          sandbox: read-only
+          prompt-file: .qa/codex-review-prompt.md
+          output-file: codex-review.md
+
+      - name: Post review comment
+        if: steps.codex.outputs.final-message != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment "${{ github.event.pull_request.number }}" --body-file codex-review.md
+
+  gate:
+    name: QA static gate
+    if: always()
+    needs:
+      - ast-grep
+      - shellcheck
+      - workflow-lint
+      - codex-review
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check upstream results
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
+            echo "One or more static QA jobs failed or were cancelled." >&2
+            exit 1
+          fi
+          echo "Static QA gate passed; skipped optional jobs are allowed."
