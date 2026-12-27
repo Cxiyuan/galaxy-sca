@@ -5,12 +5,16 @@ on:
     branches: [main, initial-sensor-stack]
     paths:
       - "sensor/docker/zeek/**"
+      - "sensor/internal/render/testdata/golden/**"
+      - "sensor/interface/deploy/**"
       - ".github/workflows/sensor-zeek.yml"
       - ".github/workflows/qa-zeek.yml"
       - ".qa/zeek-static-contract.sh"
   pull_request:
     paths:
       - "sensor/docker/zeek/**"
+      - "sensor/internal/render/testdata/golden/**"
+      - "sensor/interface/deploy/**"
       - ".github/workflows/sensor-zeek.yml"
       - ".github/workflows/qa-zeek.yml"
       - ".qa/zeek-static-contract.sh"
