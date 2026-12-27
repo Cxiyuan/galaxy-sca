@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT/.qa/console-smoke-lib.sh"
+
 DIST="${DIST:-$ROOT/sensor/console/web/dist}"
 PORT="${PORT:-4173}"
 MOCK_LOG="${MOCK_LOG:-$(mktemp)}"
@@ -9,15 +11,13 @@ MOCK_PID=""
 
 cleanup() {
   local status=$?
-  if [ -n "$MOCK_PID" ] && kill -0 "$MOCK_PID" 2>/dev/null; then
+  if [ -n "$MOCK_PID" ] && console_qa_process_alive "$MOCK_PID"; then
     kill "$MOCK_PID" 2>/dev/null || true
     wait "$MOCK_PID" 2>/dev/null || true
   fi
   exit "$status"
 }
 trap cleanup EXIT
-
-source "$ROOT/.qa/console-smoke-lib.sh"
 
 if ! DIST="$(console_qa_resolve_dist "$DIST")"; then
   echo "missing built frontend index.html under $DIST" >&2
@@ -38,7 +38,7 @@ for _ in $(seq 1 100); do
   if curl -fsS --max-time 1 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
     break
   fi
-  if ! kill -0 "$MOCK_PID" 2>/dev/null; then
+  if ! console_qa_process_alive "$MOCK_PID"; then
     echo "mock server exited before becoming ready" >&2
     sed -n '1,200p' "$MOCK_LOG" >&2 || true
     exit 1

@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   GOLANGCI_LINT_VERSION: v2.16.0
@@ -321,6 +322,7 @@ jobs:
           path: |
             ${{ runner.temp }}/console-csp/evidence
             .qa/console-e2e/playwright-report
+            .qa/console-e2e/test-results
           if-no-files-found: ignore
 
   console-e2e:
@@ -361,7 +363,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: console-e2e-evidence
-          path: .qa/console-e2e/playwright-report
+          path: |
+            .qa/console-e2e/playwright-report
+            .qa/console-e2e/test-results
           if-no-files-found: ignore
 
   deploy-check:
@@ -402,8 +406,8 @@ jobs:
     steps:
       - name: Check upstream results
         run: |
-          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
-            echo "One or more sensor-manager QA jobs failed or were cancelled." >&2
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "One or more sensor-manager QA jobs failed, were cancelled, or were skipped." >&2
             exit 1
           fi
           echo "Sensor-manager QA gate passed."

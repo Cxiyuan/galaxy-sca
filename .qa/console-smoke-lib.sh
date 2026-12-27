@@ -33,6 +33,21 @@ console_qa_cleanup() {
   console_qa_stop || true
 }
 
+console_qa_process_alive() {
+  local pid="$1"
+  local state
+
+  kill -0 "$pid" 2>/dev/null || return 1
+  if command -v ps >/dev/null 2>&1; then
+    state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    case "$state" in
+      ""|Z*) return 1 ;;
+    esac
+  fi
+
+  return 0
+}
+
 console_qa_stop() {
   local pid="${CONSOLE_PID:-}"
   local attempt
@@ -40,16 +55,16 @@ console_qa_stop() {
 
   CONSOLE_STOP_FORCED="${CONSOLE_STOP_FORCED:-0}"
   CONSOLE_EXIT_CODE=""
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  if [ -n "$pid" ] && console_qa_process_alive "$pid"; then
     echo "stopping console pid=$pid with SIGTERM" >&2
     kill "$pid" 2>/dev/null || true
     for attempt in $(seq 1 $((grace * 10))); do
-      if ! kill -0 "$pid" 2>/dev/null; then
+      if ! console_qa_process_alive "$pid"; then
         break
       fi
       sleep 0.1
     done
-    if kill -0 "$pid" 2>/dev/null; then
+    if console_qa_process_alive "$pid"; then
       CONSOLE_STOP_FORCED=1
       echo "WARN: console $pid did not exit within ${grace}s after SIGTERM; sending SIGKILL" >&2
       kill -KILL "$pid" 2>/dev/null || true
@@ -98,7 +113,7 @@ console_qa_start() {
     if curl -fsS --max-time 1 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
       return 0
     fi
-    if ! kill -0 "$CONSOLE_PID" 2>/dev/null; then
+    if ! console_qa_process_alive "$CONSOLE_PID"; then
       echo "console exited before becoming ready" >&2
       sed -n '1,200p' "$LOG" >&2
       return 1
