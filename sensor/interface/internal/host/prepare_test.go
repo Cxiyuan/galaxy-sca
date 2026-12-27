@@ -290,7 +290,7 @@ func TestPrepareSysctlPTFailure(t *testing.T) {
 	wantContent := "net.ipv4.ip_forward=0\n" +
 		"net.ipv6.conf.all.forwarding=0\n" +
 		"net.ipv4.conf.mon0.rp_filter=0\n" +
-		"net.ipv4.conf.mon0.accept_ra=0\n" +
+		"net.ipv6.conf.mon0.accept_ra=0\n" +
 		"net.ipv6.conf.mon0.disable_ipv6=1\n" +
 		"net.core.netdev_max_backlog=65536\n"
 	if string(content) != wantContent {

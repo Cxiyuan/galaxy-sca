@@ -269,12 +269,12 @@ func Validate(cfg *model.Config) error {
 
 	warn := cfg.Health.CaptureLossWarnPct
 	crit := cfg.Health.CaptureLossCritPct
-	if math.IsNaN(warn) || warn < 0 {
-		add("health.capture_loss_warn_pct: must be greater than or equal to 0, got %v", warn)
+	if math.IsNaN(warn) || math.IsInf(warn, 0) || warn < 0 {
+		add("health.capture_loss_warn_pct: must be a finite number greater than or equal to 0, got %v", warn)
 	}
-	if math.IsNaN(crit) {
-		add("health.capture_loss_crit_pct: must be a number, got %v", crit)
-	} else if crit <= warn {
+	if math.IsNaN(crit) || math.IsInf(crit, 0) {
+		add("health.capture_loss_crit_pct: must be a finite number, got %v", crit)
+	} else if !math.IsNaN(warn) && !math.IsInf(warn, 0) && crit <= warn {
 		add("health.capture_loss_crit_pct: must be greater than health.capture_loss_warn_pct (%v), got %v", warn, crit)
 	}
 

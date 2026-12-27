@@ -274,12 +274,42 @@ func checkMemoryBudget(cfg *model.Config, rep *report) {
 		workers = 0
 	}
 	frameSize := int64(cfg.Sensor.MTU) + suricataFrameOverhead
-	suricataPerWorker := int64(cfg.Engines.Suricata.RingSize)*frameSize + int64(cfg.Engines.Suricata.BlockSize)
-	zeekBytes := int64(cfg.Engines.Zeek.BufferSize) * workers
-	suricataBytes := suricataPerWorker * workers
-	estimated := zeekBytes + suricataBytes
 
-	totalBytes := totalKB * 1024
+	ringFrames := int64(cfg.Engines.Suricata.RingSize)
+	blockSize := int64(cfg.Engines.Suricata.BlockSize)
+	zeekBuffer := int64(cfg.Engines.Zeek.BufferSize)
+
+	ringBytes, ok := safeMulInt64(ringFrames, frameSize)
+	if !ok {
+		rep.failf("capture memory budget: arithmetic overflow or invalid ring/MTU values while estimating Suricata per-worker memory")
+		return
+	}
+	suricataPerWorker, ok := safeAddInt64(ringBytes, blockSize)
+	if !ok {
+		rep.failf("capture memory budget: arithmetic overflow or invalid block size while estimating Suricata per-worker memory")
+		return
+	}
+	zeekBytes, ok := safeMulInt64(zeekBuffer, workers)
+	if !ok {
+		rep.failf("capture memory budget: arithmetic overflow or invalid Zeek buffer/workers while estimating memory")
+		return
+	}
+	suricataBytes, ok := safeMulInt64(suricataPerWorker, workers)
+	if !ok {
+		rep.failf("capture memory budget: arithmetic overflow or invalid Suricata ring/workers while estimating memory")
+		return
+	}
+	estimated, ok := safeAddInt64(zeekBytes, suricataBytes)
+	if !ok {
+		rep.failf("capture memory budget: arithmetic overflow while summing engine memory estimates")
+		return
+	}
+
+	totalBytes, ok := safeMulInt64(totalKB, 1024)
+	if !ok {
+		rep.warnf("cannot compute MemTotal bytes from %s: arithmetic overflow; skipping capture memory budget check", memInfoPath)
+		return
+	}
 	budgetBytes := float64(totalBytes) * pct / 100
 	if float64(estimated) > budgetBytes {
 		rep.failf("capture memory budget: estimated %s (Zeek %s + Suricata %s) exceeds %s (%.1f%% of MemTotal %s); raise capture.memory_budget_pct or reduce engine buffer sizes",
@@ -326,4 +356,32 @@ func formatBytes(value int64) string {
 	default:
 		return fmt.Sprintf("%d B", value)
 	}
+}
+
+// maxInt64Value is the largest positive int64. The memory estimate uses
+// checked arithmetic so absurd ring/buffer/worker values cannot wrap negative
+// and accidentally pass the budget check.
+const maxInt64Value = int64(^uint64(0) >> 1)
+
+func safeMulInt64(a, b int64) (int64, bool) {
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	if a < 0 || b < 0 {
+		return 0, false
+	}
+	if a > maxInt64Value/b {
+		return 0, false
+	}
+	return a * b, true
+}
+
+func safeAddInt64(a, b int64) (int64, bool) {
+	if a < 0 || b < 0 {
+		return 0, false
+	}
+	if a > maxInt64Value-b {
+		return 0, false
+	}
+	return a + b, true
 }

@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -32,6 +33,10 @@ const defaultConfigPath = "/etc/galaxy-sca/collector.yaml"
 
 // version is overridden at build time via -ldflags "-X main.version=...".
 var version = "dev"
+
+// errUsage marks command-line parsing errors. run maps these to exit code 2,
+// matching ps/logs/status, while operational failures stay at exit code 1.
+var errUsage = errors.New("usage error")
 
 func main() {
 	os.Exit(run(os.Args))
@@ -86,6 +91,9 @@ func run(argv []string) int {
 
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "galaxy-collector %s: %v\n", cmd, err)
+		if errors.Is(err, errUsage) {
+			return 2
+		}
 		return 1
 	}
 
@@ -128,10 +136,10 @@ func configPath(fs *flag.FlagSet, args []string) (string, error) {
 	fs.StringVar(&path, "config", path, "collector YAML path")
 
 	if err := fs.Parse(args); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if fs.NArg() != 0 {
-		return "", fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+		return "", fmt.Errorf("%w: unexpected arguments: %s", errUsage, strings.Join(fs.Args(), " "))
 	}
 
 	return path, nil
