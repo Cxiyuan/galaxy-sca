@@ -209,12 +209,15 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		return WriteFrame(conn, frame)
 	}
 	sendAbort := func(id, reason string, cause error) {
-		_ = send(FrameAbort, id, Abort{
+		if err := send(FrameAbort, id, Abort{
 			BodyID:    id,
 			Reason:    reason,
 			Error:     errString(cause),
 			Retryable: false,
-		})
+		}); err != nil {
+			// Best effort: the peer may already be gone; nothing else to do.
+			s.log.Debug("send abort failed", "body_id", id, "error", err)
+		}
 	}
 
 	for {
@@ -285,7 +288,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				sendAbort(meta.BodyID, "bad_object_key", err)
 				return
 			}
-			sessionCtx, sessionCancel = context.WithTimeout(ctx, s.cfg.BodyTimeout)
+			sessionCtx, sessionCancel = newBodyContext(ctx, s.cfg.BodyTimeout)
 			session = newBodySession(meta, key, s.client, SessionConfig{
 				PartSize:       s.cfg.PartSize,
 				MaxBodyBytes:   s.cfg.MaxBodyBytes,
@@ -412,6 +415,10 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 	}
+}
+
+func newBodyContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, timeout)
 }
 
 func bodyStartTime(ts float64) (time.Time, error) {

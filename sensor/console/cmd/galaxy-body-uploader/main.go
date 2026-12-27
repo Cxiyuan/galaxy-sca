@@ -15,7 +15,7 @@ import (
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "galaxy-body-uploader:", err)
+		fmt.Fprintln(os.Stderr, "galaxy-body-uploader:", err)
 		os.Exit(1)
 	}
 }
@@ -26,7 +26,7 @@ func run(args []string) error {
 		return err
 	}
 	if cfg.ShowVersion {
-		_, _ = fmt.Println(uploader.Version)
+		fmt.Println(uploader.Version)
 		return nil
 	}
 
