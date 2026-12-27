@@ -225,7 +225,7 @@ func (c *S3Client) CompleteMultipartUpload(ctx context.Context, key, uploadID st
 		Parts   []partXML `xml:"Part"`
 	}{}
 	for _, p := range parts {
-		payload.Parts = append(payload.Parts, partXML{PartNumber: p.PartNumber, ETag: p.ETag})
+		payload.Parts = append(payload.Parts, partXML(p))
 	}
 	body, err := xml.Marshal(payload)
 	if err != nil {
@@ -364,11 +364,9 @@ func (c *S3Client) do(ctx context.Context, method, key string, query url.Values,
 		if err != nil {
 			return nil, err
 		}
-		if headers != nil {
-			for k, vs := range headers {
-				for _, v := range vs {
-					req.Header.Add(k, v)
-				}
+		for k, vs := range headers {
+			for _, v := range vs {
+				req.Header.Add(k, v)
 			}
 		}
 		if err := c.cfg.Signer.Sign(req, payloadHash); err != nil {
