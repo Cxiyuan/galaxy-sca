@@ -228,6 +228,9 @@ def main() -> int:
                    "body_declared_comparable", "content_range_invalid",
                    "body_is_container_ct", "deferred_start"):
         require_in(body, needle, "P2-12/P3-11 body framing")
+    for needle in ("body_mime_first_token", "body_mime_after_first_token",
+                   "body_parse_int64", "body_mime_skip_comments"):
+        require_in(body, needle, "P2-3 MIME tokenizer alignment")
     require_in(body, "rt$produced_size < rt$declared_len",
                "P2-12 complete comparison uses delivered bytes")
     require_in(body, "sub_bytes(rt$merge_buf, chunk_bytes + 1",

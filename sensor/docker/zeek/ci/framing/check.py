@@ -202,6 +202,39 @@ def main() -> int:
     require(b.get("body_complete") is True,
             "C206BIG100K: body complete != true")
 
+    # P2-3: body and HTTP tokenizers agree on MIME comments/tokens.
+    for uid, declared in (("C206COMMENTCL", 200),
+                          ("C206COMMENTCR", 200),
+                          ("C206TOKENCL", 1000),
+                          ("C206NEGZEROCL", 200)):
+        e = one(ext, uid, "http_ext row")
+        b = one(body, uid, "body_meta final", final=True)
+        require(e.get("resp_body_len_declared") == declared,
+                f"{uid}: ext declared {e.get('resp_body_len_declared')} != {declared}")
+        require(b.get("body_len_declared") == declared,
+                f"{uid}: body declared {b.get('body_len_declared')} != {declared}")
+        require(e.get("resp_body_complete") is True,
+                f"{uid}: ext complete != true")
+        require(b.get("body_complete") is True,
+                f"{uid}: body complete != true")
+        require("resp_content_range_ambiguous" not in flags(e),
+                f"{uid}: unexpected ambiguous flag")
+
+    # Token-less CL: absent from L1/ext; body sees no declared length.
+    row = one(http, "C200COMMENTCL", "http.log row")
+    require("content_length_resp" not in row,
+            "C200COMMENTCL: L1 raw CL unexpectedly present")
+    e = one(ext, "C200COMMENTCL", "http_ext row")
+    require("resp_body_len_declared" not in e,
+            "C200COMMENTCL: ext declared unexpectedly present")
+    b = one(body, "C200COMMENTCL", "body_meta final", final=True)
+    require(b.get("body_len_declared") == 0,
+            "C200COMMENTCL: body declared != 0")
+    require(b.get("has_content_length") is True,
+            "C200COMMENTCL: has_content_length != true")
+    require(b.get("body_complete") is True,
+            "C200COMMENTCL: body complete != true")
+
     print("framing fixture: OK")
     return 0
 

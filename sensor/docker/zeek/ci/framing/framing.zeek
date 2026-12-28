@@ -245,4 +245,48 @@ event zeek_init() &priority=-100
 	fx_response(c, 204, "No Content");
 	fx_body(c, fx_fill(100), 100, F, 0);
 	event connection_state_remove(c);
+
+	# P2-3: body and HTTP tokenizers agree on MIME comments/tokens.
+	c = fx_conn("C206COMMENTCL");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(comment) 100");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C206COMMENTCR");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-RANGE", "(comment) bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C206TOKENCL");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "1000junk");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(1000), 1000, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C206NEGZEROCL");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "-0");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C200COMMENTCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(comment)");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
 	}

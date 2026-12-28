@@ -236,6 +236,7 @@ type CompletedMark: record {
 ## max(CL, range_length) when CL is positive, otherwise range_length.
 type BodyUint: record {
 	ok: bool &default=F;
+	negative: bool &default=F;
 	value: count &default=0;
 };
 
@@ -517,13 +518,133 @@ function ce_is_passthrough(ce: string): bool
 	return first == "identity" || first == "br";
 	}
 
-## Parse an unsigned decimal prefix with the same int64 overflow bound as
-## HTTP.cc's atoi_n<int64_t>.  Content-Range first/last must be non-negative.
-function parse_body_uint(tok: string): BodyUint
+# ---------------------------------------------------------------------------
+# MIME token / Content-Range parsing (P2-3)
+#
+# Keep these helpers semantically identical to galaxy-http.zeek's MIME port:
+# skip LWS/comments (nested/escaped), take the first maximal token, and apply
+# std::from_chars<int64_t> decimal-prefix semantics.  The body script remains
+# independent of GalaxyHTTP, so the helpers are duplicated deliberately.
+# ---------------------------------------------------------------------------
+
+function body_mime_is_lws(ch: string): bool
+	{
+	return ch == " " || ch == "\t";
+	}
+
+function body_mime_is_tspecial(ch: string): bool
+	{
+	return ch == "(" || ch == ")" || ch == "<" || ch == ">" || ch == "@" ||
+	       ch == "," || ch == ";" || ch == ":" || ch == "\\" || ch == "\"" ||
+	       ch == "/" || ch == "[" || ch == "]" || ch == "?" || ch == "=";
+	}
+
+function body_mime_is_token_char(ch: string): bool
+	{
+	return ch >= "!" && ch <= "~" && ! body_mime_is_tspecial(ch);
+	}
+
+function body_mime_skip_comments(value: string, start: count): count
+	{
+	local end = |value|;
+	if ( start >= end || value[start] != "(" )
+		return start;
+
+	local par = 0;
+	local i = start;
+	while ( i < end )
+		{
+		local ch = value[i];
+		if ( ch == "(" )
+			par += 1;
+		else if ( ch == ")" )
+			{
+			par -= 1;
+			if ( par == 0 )
+				return i + 1;
+			}
+		else if ( ch == "\\" )
+			i += 1;
+		i += 1;
+		}
+	return end;
+	}
+
+function body_mime_skip_lws_comments(value: string, start: count): count
+	{
+	local end = |value|;
+	local i = start;
+	while ( i < end )
+		{
+		if ( body_mime_is_lws(value[i]) )
+			i += 1;
+		else if ( value[i] == "(" )
+			i = body_mime_skip_comments(value, i);
+		else
+			return i;
+		}
+	return end;
+	}
+
+function body_mime_first_token(value: string): string
+	{
+	local end = |value|;
+	local i = body_mime_skip_lws_comments(value, 0);
+	while ( i < end )
+		{
+		if ( body_mime_is_token_char(value[i]) )
+			{
+			local j = i + 1;
+			while ( j < end && body_mime_is_token_char(value[j]) )
+				j += 1;
+			return sub_bytes(value, i + 1, j - i);
+			}
+		local skipped = body_mime_skip_lws_comments(value, i);
+		i = ( skipped > i ) ? skipped : i + 1;
+		}
+	return "";
+	}
+
+function body_mime_after_first_token(value: string): string
+	{
+	local end = |value|;
+	local i = body_mime_skip_lws_comments(value, 0);
+	while ( i < end )
+		{
+		if ( body_mime_is_token_char(value[i]) )
+			{
+			local j = i + 1;
+			while ( j < end && body_mime_is_token_char(value[j]) )
+				j += 1;
+			return sub_bytes(value, j + 1, end - j);
+			}
+		local skipped = body_mime_skip_lws_comments(value, i);
+		i = ( skipped > i ) ? skipped : i + 1;
+		}
+	return "";
+	}
+
+## std::from_chars<int64_t> decimal prefix; negative sign is recorded for
+## callers.  Overflow/no-digit/non-decimal prefix returns ok=false.
+function body_parse_int64(tok: string): BodyUint
 	{
 	local out: BodyUint;
 	local end = |tok|;
+	if ( end == 0 )
+		return out;
+
 	local i: count = 0;
+	local neg = F;
+	if ( tok[0] == "-" )
+		{
+		neg = T;
+		i = 1;
+		if ( i >= end )
+			return out;
+		}
+	if ( tok[i] < "0" || tok[i] > "9" )
+		return out;
+
 	local acc: count = 0;
 	while ( i < end )
 		{
@@ -536,45 +657,44 @@ function parse_body_uint(tok: string): BodyUint
 		acc = acc * 10 + d;
 		i += 1;
 		}
-	if ( i == 0 )
-		return out;
 	out$ok = T;
 	out$value = acc;
+	out$negative = neg && acc != 0;
 	return out;
 	}
 
-## P2-12: body-side mirror of HTTP.cc 206 Content-Range handling.
-## range_length = last-first+1.  The body script is deliberately independent
-## from GalaxyHTTP, so this stays a compact, conservative parser: it accepts
-## the standard "bytes <first>-<last>/<instance>" form (spaces are removed,
-## tabs are not) and marks anything else invalid instead of guessing.
+## P2-12/P2-3: body-side mirror of HTTP.cc 206 Content-Range handling,
+## including the same MIME token/LWS/comment semantics as galaxy-http.zeek.
+## range_length = last-first+1; invalid range/instance/overflow marks invalid.
 function parse_body_content_range(value: string): BodyContentRange
 	{
 	local out: BodyContentRange;
-	local parts = split_string1(strip(value), / /);
-	if ( |parts| < 2 || parts[0] != "bytes" )
+	if ( body_mime_first_token(value) != "bytes" )
 		{
 		out$invalid = T;
 		return out;
 		}
 
-	local rest = gsub(parts[1], / /, "");
+	local rest = gsub(body_mime_after_first_token(value), / /, "");
 	local slash = split_string1(rest, /\//);
 	if ( |slash| < 2 )
 		{
 		out$invalid = T;
 		return out;
 		}
-	local dash = split_string1(slash[0], /-/);
+	local spec = slash[0];
+	local instance = slash[1];
+	local dash = split_string1(spec, /-/);
 	if ( |dash| < 2 )
 		{
 		out$invalid = T;
 		return out;
 		}
 
-	local first = parse_body_uint(dash[0]);
-	local last = parse_body_uint(dash[1]);
-	if ( ! first$ok || ! last$ok || last$value < first$value )
+	local first = body_parse_int64(dash[0]);
+	local last = body_parse_int64(dash[1]);
+	if ( ! first$ok || ! last$ok || first$negative || last$negative ||
+	     last$value < first$value )
 		{
 		out$invalid = T;
 		return out;
@@ -585,16 +705,15 @@ function parse_body_content_range(value: string): BodyContentRange
 		out$invalid = T;
 		return out;
 		}
+
 	out$valid = T;
 	out$length = span + 1;
 
-	local instance = slash[1];
 	if ( instance != "*" )
 		{
-		# Zeek accepts a negative instance without a weird; be stricter and
-		# mark it invalid so framing cannot be silently trusted.
-		local inst = parse_body_uint(instance);
-		if ( ! inst$ok )
+		local inst = body_parse_int64(instance);
+		# Like galaxy-http.zeek: a negative instance is stricter than Zeek.
+		if ( ! inst$ok || inst$negative )
 			out$invalid = T;
 		}
 	return out;
@@ -1706,11 +1825,11 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 	else if ( name == "CONTENT-LENGTH" )
 		{
 		e$has_cl = T;
-		local text = strip(value);
-		if ( text != "" )
+		local tok = body_mime_first_token(value);
+		if ( tok != "" )
 			{
-			local parsed = parse_body_uint(text);
-			if ( parsed$ok )
+			local parsed = body_parse_int64(tok);
+			if ( parsed$ok && ! parsed$negative )
 				{
 				e$cl = parsed$value;
 				e$cl_exact = cl_is_exact(value);
