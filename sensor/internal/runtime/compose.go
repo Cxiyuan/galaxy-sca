@@ -183,7 +183,7 @@ services:
     command: ["--socket", {{q .BodySockPath}}]
     env_file:
       # The S3 credentials and endpoint live outside the rendered Compose
-      # file. Missing file fails startup but not `docker compose config`.
+      # file. Missing file fails startup but not compose config.
       - path: {{q .BodyUploaderEnvFile}}
         required: false
     read_only: true

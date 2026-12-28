@@ -101,7 +101,7 @@ services:
     command: ["--socket", "/run/galaxy-sca/body.sock"]
     env_file:
       # The S3 credentials and endpoint live outside the rendered Compose
-      # file. Missing file fails startup but not `docker compose config`.
+      # file. Missing file fails startup but not compose config.
       - path: "/etc/galaxy-sca/body-uploader.env"
         required: false
     read_only: true
