@@ -47,6 +47,14 @@ require_line .github/workflows/sensor-console.yml \
 require_line .github/workflows/sensor-console.yml \
   "uses: ./.github/workflows/qa-uploader.yml" \
   "console must call qa-uploader"
+require_line .github/workflows/sensor-console.yml \
+  "uses: ./.github/workflows/qa-uploader-s3.yml" \
+  "console must call qa-uploader-s3"
+for path in ".github/workflows/qa-uploader-s3.yml" ".qa/uploader-s3-smoke.sh"; do
+  count=$(grep -Fc -- "\"$path\"" .github/workflows/sensor-console.yml || true)
+  [ "$count" -ge 2 ] \
+    || fail "sensor-console push/PR paths must include $path twice (push and pull_request)"
+done
 require_line .github/workflows/sensor-zeek.yml \
   "uses: ./.github/workflows/qa-zeek.yml" \
   "Zeek must call qa-zeek"
