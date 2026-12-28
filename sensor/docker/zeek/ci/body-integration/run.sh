@@ -61,8 +61,6 @@ done
 chmod 0666 "$WORKDIR/body.sock"
 
 log "starting Zeek on lo"
-docker run --rm --volume "$WORKDIR:/work:ro" --entrypoint /bin/ls \
-    "$IMAGE" -l /work/local.zeek /work/out
 ZEEKPATH_VALUE="/usr/local/zeek/share/zeek:/usr/local/zeek/share/zeek/policy:/usr/local/zeek/share/zeek/site:/usr/local/zeek/share/zeek/builtin-plugins"
 docker run -d --name "$CONTAINER" \
     --user 0:0 \
@@ -93,6 +91,7 @@ sleep 3
 log "stopping Zeek"
 docker stop --time 20 "$CONTAINER" >/dev/null || true
 docker logs "$CONTAINER" > "$WORKDIR/zeek-stderr.log" 2>&1 || true
+sleep 2
 
 kill "$UPLOADER_PID" >/dev/null 2>&1 || true
 wait "$UPLOADER_PID" >/dev/null 2>&1 || true
