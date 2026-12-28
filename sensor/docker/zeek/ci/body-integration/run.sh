@@ -28,6 +28,8 @@ log() {
 }
 
 mkdir -p "$WORKDIR/out"
+chmod 0755 "$WORKDIR"
+chmod 0777 "$WORKDIR/out"
 
 cat > "$WORKDIR/local.zeek" <<'EOF'
 @load sensor
@@ -54,12 +56,14 @@ while [ ! -S "$WORKDIR/body.sock" ]; do
     fi
     sleep 0.1
 done
+chmod 0666 "$WORKDIR/body.sock"
 
 log "starting Zeek on lo"
 docker run --rm --volume "$WORKDIR:/work:ro" --entrypoint /bin/ls \
     "$IMAGE" -l /work/local.zeek /work/out
 ZEEKPATH_VALUE="/usr/local/zeek/share/zeek:/usr/local/zeek/share/zeek/policy:/usr/local/zeek/share/zeek/site:/usr/local/zeek/share/zeek/builtin-plugins"
 docker run -d --name "$CONTAINER" \
+    --user 0:0 \
     --network host \
     --cap-drop ALL --cap-add NET_RAW --cap-add NET_ADMIN \
     --security-opt no-new-privileges:true \
