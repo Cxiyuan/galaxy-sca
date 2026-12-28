@@ -22,10 +22,14 @@ services:
     cpuset: "2,4,6,8"
     environment:
       ZEEK_CONFIG_DIR: "/etc/galaxy-sca/zeek"
+      GALAXY_SENSOR_ID: "edge-01"
+    group_add:
+      - "65532"
     volumes:
       - "/var/lib/galaxy-sca/rendered/zeek:/etc/galaxy-sca/zeek:ro"
       - "/var/log/galaxy-sca/zeek:/var/log/zeek"
       - "/var/lib/galaxy-sca/zeek:/var/lib/zeek"
+      - "body-sock:/run/galaxy-sca"
     healthcheck:
       # The image healthcheck parses zeekctl status and requires every
       # manager/logger/proxy/worker node to be running; bare "zeekctl status"
@@ -37,6 +41,11 @@ services:
       timeout: "45s"
       retries: 12
       start_period: "30s"
+    depends_on:
+      body-sock-init:
+        condition: "service_completed_successfully"
+      body-uploader:
+        condition: "service_healthy"
 
   suricata:
     image: "ghcr.io/cxiyuan/sensor-suricata:latest"
@@ -76,6 +85,46 @@ services:
     volumes:
       - "suricata-rules:/rules"
 
+  # Docker creates a fresh named volume as root:root. The uploader runs as
+  # 65532, so make the shared socket directory writable before it starts.
+  body-sock-init:
+    image: "busybox:1.36"
+    user: "0:0"
+    command: ["sh", "-c", "chown 65532:65532 /run/galaxy-sca && chmod 0770 /run/galaxy-sca"]
+    restart: "no"
+    volumes:
+      - "body-sock:/run/galaxy-sca"
+
+  body-uploader:
+    image: "ghcr.io/cxiyuan/galaxy-sca/galaxy-body-uploader:latest"
+    user: "65532:65532"
+    command: ["--socket", "/run/galaxy-sca/body.sock"]
+    env_file:
+      # The S3 credentials and endpoint live outside the rendered Compose
+      # file. Missing file fails startup but not compose config.
+      - path: "/etc/galaxy-sca/body-uploader.env"
+        required: false
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - "ALL"
+    restart: "unless-stopped"
+    stop_grace_period: "20s"
+    volumes:
+      - "body-sock:/run/galaxy-sca"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/galaxy-body-uploader", "--version"]
+      interval: "10s"
+      timeout: "3s"
+      retries: 3
+      start_period: "5s"
+    depends_on:
+      body-sock-init:
+        condition: "service_completed_successfully"
+
 volumes:
   suricata-rules:
     name: "galaxy-sca-suricata-rules"
+  body-sock:
+    name: "galaxy-sca-body-sock"

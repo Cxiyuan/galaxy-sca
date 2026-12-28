@@ -145,8 +145,9 @@ func (m *Manager) WriteCompose() error {
 }
 
 // Check performs read-only readiness checks: the Compose file renders, the
-// docker CLI is on PATH, and the compose plugin is installed. It never writes
-// files or touches containers, volumes, or networks.
+// body uploader env file exists, the docker CLI is on PATH, and the compose
+// plugin is installed. It never writes files or touches containers, volumes,
+// or networks.
 //
 // The rules volume is intentionally not required here: first-time deployments
 // run check before rules sync, so a missing volume must not fail the check.
@@ -158,6 +159,9 @@ func (m *Manager) Check(ctx context.Context) error {
 	}
 	if len(m.compose) == 0 {
 		return errors.New("runtime: compose rendering produced no output")
+	}
+	if err := m.checkUploaderEnvFile(); err != nil {
+		return err
 	}
 
 	if _, err := m.runner.Run(ctx, composeBinary, "--version"); err != nil {
@@ -194,6 +198,9 @@ func (m *Manager) Up(ctx context.Context) error {
 	if err := m.check(); err != nil {
 		return err
 	}
+	if err := m.checkUploaderEnvFile(); err != nil {
+		return err
+	}
 	if err := m.WriteCompose(); err != nil {
 		return err
 	}
@@ -211,6 +218,9 @@ func (m *Manager) Up(ctx context.Context) error {
 // an existing file is left untouched.
 func (m *Manager) Restart(ctx context.Context) error {
 	if err := m.check(); err != nil {
+		return err
+	}
+	if err := m.checkUploaderEnvFile(); err != nil {
 		return err
 	}
 	if err := m.ensureComposeFile(); err != nil {
@@ -355,6 +365,17 @@ func (m *Manager) ensureComposeFile() error {
 	}
 
 	return m.WriteCompose()
+}
+
+func (m *Manager) checkUploaderEnvFile() error {
+	if err := m.checkConfig(); err != nil {
+		return err
+	}
+	path := m.cfg.Engines.BodyUploader.EnvFile
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("runtime: body uploader env file %s: %w", path, err)
+	}
+	return nil
 }
 
 func (m *Manager) check() error {
