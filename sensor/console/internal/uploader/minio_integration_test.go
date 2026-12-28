@@ -325,8 +325,8 @@ func TestMinIOIntegrationSinglePut(t *testing.T) {
 	if manifest.BodyID != meta.BodyID || manifest.SHA256 != sha256Hex(payload) || manifest.Size != uint64(len(payload)) {
 		t.Fatalf("manifest identity/hash/size = %+v", manifest)
 	}
-	if manifest.BodyBucket != env.bucket || manifest.BodyKey != key {
-		t.Fatalf("manifest body location = %q/%q, want %q/%q", manifest.BodyBucket, manifest.BodyKey, env.bucket, key)
+	if manifest.Bucket != env.bucket || manifest.Key != key {
+		t.Fatalf("manifest body location = %q/%q, want %q/%q", manifest.Bucket, manifest.Key, env.bucket, key)
 	}
 	if manifest.ManifestKey != manifestPrefix+meta.BodyID+".json" {
 		t.Fatalf("manifest key = %q", manifest.ManifestKey)
