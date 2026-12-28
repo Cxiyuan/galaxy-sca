@@ -52,5 +52,11 @@ for f in http.log http_ext.log http_body_meta.log; do
     fi
 done
 
-python3 "$HERE/check.py" "$WORKDIR/out"
+if ! python3 "$HERE/check.py" "$WORKDIR/out"; then
+    for f in http.log http_ext.log http_body_meta.log; do
+        printf '== %s ==\n' "$f" >&2
+        cat "$WORKDIR/out/$f" >&2 || true
+    done
+    exit 1
+fi
 log "passed"
