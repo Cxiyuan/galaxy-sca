@@ -29,19 +29,24 @@ def flags(row: dict) -> list[str]:
     return [str(v) for v in (row.get("suspicious_flags") or [])]
 
 
+def row_uri(row: dict) -> str:
+    # body_meta rows carry uri_raw; http_ext rows only carry uri_path_raw.
+    return str(row.get("uri_raw") or row.get("uri_path_raw") or "")
+
+
 def body_final(body: list[dict]) -> list[dict]:
     return [r for r in body if r.get("final") is True and
-            str(r.get("uri_raw", "")).startswith(PREFIX)]
+            row_uri(r).startswith(PREFIX)]
 
 
 def one_uri(rows: list[dict], uri: str, is_orig: bool | None = None,
             part_seq: int | None = None) -> dict:
-    matches = [r for r in rows if r.get("uri_raw") == uri]
+    matches = [r for r in rows if row_uri(r) == uri]
     if is_orig is not None:
         matches = [r for r in matches if bool(r.get("is_orig")) is is_orig]
     if part_seq is not None:
         matches = [r for r in matches if int(r.get("part_seq", -1)) == part_seq]
-    require(len(matches) == 1, f"{uri}: expected one final body row, got {len(matches)}")
+    require(len(matches) == 1, f"{uri}: expected one row, got {len(matches)}")
     return matches[0]
 
 
