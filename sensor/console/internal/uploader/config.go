@@ -54,6 +54,9 @@ type Config struct {
 	S3Timeout        time.Duration
 	S3MaxAttempts    int
 
+	AllowInsecureHTTP bool
+	AllowUnencrypted  bool
+
 	ShowVersion bool
 }
 
@@ -137,6 +140,18 @@ func LoadConfig(args []string, getenv func(string) string) (Config, error) {
 	}
 	cfg.S3PathStyle = pathStyle
 
+	allowInsecureHTTP, err := envBool(getenv, "GALAXY_BODY_ALLOW_INSECURE_HTTP", false)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AllowInsecureHTTP = allowInsecureHTTP
+
+	allowUnencrypted, err := envBool(getenv, "GALAXY_BODY_ALLOW_UNENCRYPTED", false)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AllowUnencrypted = allowUnencrypted
+
 	secretFile := envString(getenv, "GALAXY_BODY_S3_SECRET_KEY_FILE", "")
 
 	fs := flag.NewFlagSet("galaxy-body-uploader", flag.ContinueOnError)
@@ -151,6 +166,8 @@ func LoadConfig(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.S3KMSKeyID, "kms-key", cfg.S3KMSKeyID, "KMS key id for SSE aws:kms")
 	fs.StringVar(&cfg.S3RetentionClass, "retention-class", cfg.S3RetentionClass, "retention class label written to object metadata")
 	fs.BoolVar(&cfg.S3PathStyle, "path-style", cfg.S3PathStyle, "use path-style S3 addressing (MinIO)")
+	fs.BoolVar(&cfg.AllowInsecureHTTP, "allow-insecure-http", cfg.AllowInsecureHTTP, "development only: allow an http:// S3 endpoint")
+	fs.BoolVar(&cfg.AllowUnencrypted, "allow-unencrypted", cfg.AllowUnencrypted, "development only: allow objects without SSE")
 	fs.StringVar(&secretFile, "secret-key-file", secretFile, "file containing the S3 secret key")
 	fs.Int64Var(&cfg.PartSize, "part-size", cfg.PartSize, "multipart part size in bytes (>= 5 MiB)")
 	fs.Int64Var(&cfg.MaxBodyBytes, "max-body", cfg.MaxBodyBytes, "maximum decoded body bytes per object")
@@ -182,6 +199,13 @@ func LoadConfig(args []string, getenv func(string) string) (Config, error) {
 	}
 
 	if secretFile != "" {
+		info, err := os.Stat(secretFile)
+		if err != nil {
+			return Config{}, fmt.Errorf("stat secret key file: %w", err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return Config{}, fmt.Errorf("secret key file %s must not be group/other accessible (mode %04o)", secretFile, info.Mode().Perm())
+		}
 		data, err := os.ReadFile(secretFile)
 		if err != nil {
 			return Config{}, fmt.Errorf("read secret key file: %w", err)
@@ -239,6 +263,9 @@ func (c Config) Validate() error {
 	if c.S3Endpoint.Scheme != "http" && c.S3Endpoint.Scheme != "https" {
 		return fmt.Errorf("S3 endpoint scheme must be http or https")
 	}
+	if c.S3Endpoint.Scheme == "http" && !c.AllowInsecureHTTP {
+		return fmt.Errorf("S3 endpoint must use https (set allow-insecure-http only for development)")
+	}
 	if c.S3Endpoint.Host == "" {
 		return fmt.Errorf("S3 endpoint host is required")
 	}
@@ -261,6 +288,9 @@ func (c Config) Validate() error {
 	}
 	if c.S3SSE == "aws:kms" && c.S3KMSKeyID == "" {
 		return fmt.Errorf("kms-key is required when sse=aws:kms")
+	}
+	if c.S3SSE == "" && !c.AllowUnencrypted {
+		return fmt.Errorf("sse is required (AES256 or aws:kms); set allow-unencrypted only for development")
 	}
 	if c.S3CAFile != "" {
 		if _, err := os.Stat(c.S3CAFile); err != nil {

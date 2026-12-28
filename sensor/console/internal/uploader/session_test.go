@@ -15,11 +15,15 @@ import (
 )
 
 type fakeS3 struct {
-	mu          sync.Mutex
-	objects     map[string][]byte
-	partBodies  []string
-	completeXML string
-	puts        int
+	mu           sync.Mutex
+	objects      map[string][]byte
+	objectMeta   map[string]http.Header
+	uploads      map[string][][]byte
+	partBodies   []string
+	completeXML  string
+	puts         int
+	failComplete bool
+	failManifest bool
 }
 
 func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -28,39 +32,77 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodHead:
 		f.mu.Lock()
 		data, ok := f.objects[r.URL.Path]
+		meta := f.objectMeta[r.URL.Path].Clone()
 		f.mu.Unlock()
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`<Error><Code>NoSuchKey</Code></Error>`))
 			return
 		}
+		for k, vs := range meta {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(http.StatusOK)
 
 	case r.Method == http.MethodPost && hasQueryKey(q, "uploads"):
+		f.mu.Lock()
+		f.uploads["u1"] = nil
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>`))
 
 	case r.Method == http.MethodPut && q.Get("partNumber") != "":
 		data, _ := io.ReadAll(r.Body)
+		uploadID := q.Get("uploadId")
 		f.mu.Lock()
 		f.partBodies = append(f.partBodies, string(data))
+		f.uploads[uploadID] = append(f.uploads[uploadID], data)
 		f.mu.Unlock()
 		w.Header().Set("ETag", fmt.Sprintf(`"part-%s"`, q.Get("partNumber")))
 		w.WriteHeader(http.StatusOK)
 
 	case r.Method == http.MethodPost && q.Get("uploadId") != "":
+		uploadID := q.Get("uploadId")
 		data, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.completeXML = string(data)
+		var completed []byte
+		for _, part := range f.uploads[uploadID] {
+			completed = append(completed, part...)
+		}
+		f.objects[r.URL.Path] = completed
+		delete(f.uploads, uploadID)
+		fail := f.failComplete
+		f.failComplete = false
 		f.mu.Unlock()
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`<CompleteMultipartUploadResult><ETag>"final"</ETag></CompleteMultipartUploadResult>`))
 
 	case r.Method == http.MethodPut:
 		data, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
+		if f.failManifest && strings.HasPrefix(r.URL.Path, "/b/v1/manifests/") {
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		f.objects[r.URL.Path] = data
+		meta := make(http.Header)
+		for k, vs := range r.Header {
+			if strings.HasPrefix(strings.ToLower(k), "x-amz-meta-") {
+				for _, v := range vs {
+					meta.Add(k, v)
+				}
+			}
+		}
+		f.objectMeta[r.URL.Path] = meta
 		f.puts++
 		f.mu.Unlock()
 		w.Header().Set("ETag", `"etag"`)
@@ -113,7 +155,11 @@ func (f *fakeS3) complete() string {
 
 func newFakeS3(t *testing.T) (*S3Client, *fakeS3) {
 	t.Helper()
-	fake := &fakeS3{objects: map[string][]byte{}}
+	fake := &fakeS3{
+		objects:    map[string][]byte{},
+		objectMeta: map[string]http.Header{},
+		uploads:    map[string][][]byte{},
+	}
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 	return testS3Client(t, srv), fake
@@ -169,6 +215,9 @@ func TestSessionSinglePut(t *testing.T) {
 	if manifest.SchemaVersion != "galaxy-body-m1" {
 		t.Fatalf("manifest schema_version = %q, want galaxy-body-m1", manifest.SchemaVersion)
 	}
+	if !manifest.Final {
+		t.Fatal("manifest final = false, want true")
+	}
 	if manifest.Status != AckStatusStored || manifest.SHA256 != sha256Hex(data) || manifest.Size != uint64(len(data)) {
 		t.Fatalf("manifest status/sha/size = %q/%q/%d", manifest.Status, manifest.SHA256, manifest.Size)
 	}
@@ -219,6 +268,93 @@ func TestSessionMaxBodyExactCap(t *testing.T) {
 	}
 	if got := string(fake.object("/b/" + key)); got != "hello" {
 		t.Fatalf("stored body = %q", got)
+	}
+}
+
+func TestSessionManifestFailureFailsAndReplaySelfHeals(t *testing.T) {
+	client, fake := newFakeS3(t)
+	client.cfg.MaxAttempts = 1
+	sess, key := newTestSession(t, client, 8)
+	data := []byte("hello")
+	fake.failManifest = true
+
+	if err := sess.Write(context.Background(), 0, data); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	res := sess.Finish(context.Background(), BodyEnd{
+		Offset:      uint64(len(data)),
+		BodySHA256:  sha256Hex(data),
+		DecodedSize: uint64(len(data)),
+		Complete:    true,
+	})
+	if res.Status != AckStatusFailed || !strings.Contains(res.Error, "meta_sidecar_failed") {
+		t.Fatalf("first Finish result = %+v, want meta_sidecar_failed", res)
+	}
+	if !res.Retryable {
+		t.Fatalf("first Finish retryable = false, want true")
+	}
+
+	fake.failManifest = false
+	replay := newBodySession(sess.meta, key, client, SessionConfig{
+		PartSize:       8,
+		MaxBodyBytes:   16,
+		RetentionClass: "standard",
+	})
+	if err := replay.Write(context.Background(), 0, data); err != nil {
+		t.Fatalf("replay Write: %v", err)
+	}
+	res = replay.Finish(context.Background(), BodyEnd{
+		Offset:      uint64(len(data)),
+		BodySHA256:  sha256Hex(data),
+		DecodedSize: uint64(len(data)),
+		Complete:    true,
+	})
+	if res.Status != AckStatusStored {
+		t.Fatalf("replay status = %q, error = %q", res.Status, res.Error)
+	}
+	var manifest objectMetaSidecar
+	if err := json.Unmarshal(fake.object("/b/"+res.ManifestKey), &manifest); err != nil {
+		t.Fatalf("decode replay manifest: %v", err)
+	}
+	if !manifest.Final || manifest.Status != AckStatusStored {
+		t.Fatalf("replay manifest = final:%v status:%q", manifest.Final, manifest.Status)
+	}
+}
+
+func TestSessionRecoversLostMultipartComplete(t *testing.T) {
+	client, fake := newFakeS3(t)
+	client.cfg.MaxAttempts = 1
+	sess, _ := newTestSession(t, client, 5)
+	data := []byte("hello world!")
+	fake.failComplete = true
+
+	if err := sess.Write(context.Background(), 0, data); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	res := sess.Finish(context.Background(), BodyEnd{
+		Offset:      uint64(len(data)),
+		BodySHA256:  sha256Hex(data),
+		DecodedSize: uint64(len(data)),
+		Complete:    true,
+	})
+	if res.Status != AckStatusStored {
+		t.Fatalf("status = %q, error = %q", res.Status, res.Error)
+	}
+	found := false
+	for _, warning := range res.Warnings {
+		if warning == "complete_recovered" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("warnings = %q, want complete_recovered", res.Warnings)
+	}
+	var manifest objectMetaSidecar
+	if err := json.Unmarshal(fake.object("/b/"+res.ManifestKey), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if !manifest.Final || manifest.SHA256 != sha256Hex(data) || manifest.Size != uint64(len(data)) {
+		t.Fatalf("manifest = final:%v sha:%q size:%d", manifest.Final, manifest.SHA256, manifest.Size)
 	}
 }
 
@@ -359,6 +495,7 @@ func TestSessionIdempotentExisting(t *testing.T) {
 
 	manifest := objectMetaSidecar{
 		BodyID: sess.meta.BodyID,
+		Final:  true,
 		SHA256: sha256Hex(data),
 		Size:   uint64(len(data)),
 		Status: AckStatusStored,
