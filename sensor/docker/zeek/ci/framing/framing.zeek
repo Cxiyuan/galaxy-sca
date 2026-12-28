@@ -16,6 +16,12 @@ function fx_conn(uid: string): connection
 	c$uid = uid;
 	c$id = [$orig_h=192.0.2.10, $orig_p=40000/tcp,
 	        $resp_h=192.0.2.20, $resp_p=80/tcp];
+	# Base connection logging/removal expects these fields on a synthetic
+	# connection; keep the connection accounting neutral.
+	c$start_time = network_time();
+	c$duration = 0secs;
+	c$history = "";
+	c$conn = Conn::Info($ts=c$start_time, $uid=uid, $id=c$id, $proto=tcp);
 	return c;
 	}
 
