@@ -56,6 +56,8 @@ while [ ! -S "$WORKDIR/body.sock" ]; do
 done
 
 log "starting Zeek on lo"
+docker run --rm --volume "$WORKDIR:/work:ro" --entrypoint /bin/ls \
+    "$IMAGE" -l /work/local.zeek /work/out
 ZEEKPATH_VALUE="/usr/local/zeek/share/zeek:/usr/local/zeek/share/zeek/policy:/usr/local/zeek/share/zeek/site:/usr/local/zeek/share/zeek/builtin-plugins"
 docker run -d --name "$CONTAINER" \
     --network host \
