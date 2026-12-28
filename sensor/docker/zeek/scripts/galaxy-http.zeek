@@ -210,11 +210,16 @@ export {
 		cr_valid: bool &default=F;
 		cr_invalid: bool &default=F;
 		cr_length: count &default=0;
-		## Zeek HTTP_range_not_matching_len, top-level initial headers only
-		## (multipart part headers are not folded here).  The conditions mirror
-		## HTTP.cc: valid CL after a valid range compares against the raw CL
-		## (including 0); valid range after any effective length > 0 compares
-		## against the current effective max; bad/empty CL never sets it.
+		## Zeek HTTP_range_not_matching_len; top-level initial headers only.
+		## Multipart/byteranges part headers are not folded into this flag.
+		## Conditions match HTTP.cc:
+		## - CL after CR: a valid CL token (including numeric 0) != the current
+		##   valid range -> set;
+		## - CR after CL: only when current effective length > 0 and != range
+		##   -> set;
+		## - bad/empty/no-token CL never sets it.  A bad non-empty token after
+		##   CR resets eff_len to 0 (not max(CL, range)); see
+		##   dir_content_range_ambiguous.
 		cr_mismatch: bool &default=F;
 		hdr_total: count &default=0;          # 未被 cap 截断的顶层 initial 头数
 		hdr_count: count &default=0;          # 仅顶层 initial 头（旧字段）
@@ -342,8 +347,10 @@ export {
 		version_req: string &log &optional;
 		version_resp: string &log &optional;
 		content_type_req: string &log &optional;
-		## 原始 Content-Length 头值（重复时后值覆盖）。206 Content-Range
-		## 折叠出的有效长度只在 ext 的 *_body_len_declared/wire，不写入 L1。
+		## content_length_req/resp 同语义：最后一条带非空 MIME token 的 CL 头
+		## （每条取 MIME 首 token 的值）；非空非法/负值置 0；空/无 token CL
+		## 不落盘（无 CL 时字段缺失）；206 Content-Range 不参与。206 effective
+		## 长度只在 ext 的 *_body_len_declared/wire。
 		content_length_req: count &log &optional;
 		transfer_encoding_req: string &log &optional;
 		content_encoding_req: string &log &optional;
@@ -418,12 +425,16 @@ export {
 		resp_header_rows: count &log &optional;
 		req_header_bytes: count &log &optional;
 		resp_header_bytes: count &log &optional;
+		# *_body_len_declared 来自分析器 effective content_length，不是原始 CL
+		# 头值：普通为 CL token；206 一般为 max(CL, range_length) 或
+		# range-only。但若 CR 之后又出现非空非法/负值 CL，effective 会按头序
+		# 重置为 0（不是恒取 max）；见 dir_content_range_ambiguous。
 		req_body_len_declared: count &log &optional;
 		resp_body_len_declared: count &log &optional;
 		# *_len_wire：优先取分析器有效 content_length（CL；206 为
-		# max(CL, range_length)；无 CL 的 206 取 range_length）；无 CL/range
-		# 且无 Transfer-Encoding 时用交付长度近似。chunked/压缩的 wire 长度
-		# 事件层无法精确还原，留空。
+		# max(CL, range_length)；无 CL 的 206 取 range_length；CR 后接非空
+		# 非法/负值 CL 时重置为 0）；无 CL/range 且无 Transfer-Encoding 时用
+		# 交付长度近似。chunked/压缩的 wire 长度事件层无法精确还原，留空。
 		req_body_len_wire: count &log &optional;
 		resp_body_len_wire: count &log &optional;
 		# *_len_decoded 来自 http_message_stat.body_length（top-level 视角：
@@ -540,6 +551,9 @@ export {
 		set_cookie_count: count &log &optional;
 
 		# ---- 廉价检测标记 ----
+		# 开放枚举：消费方不得因未知 token 丢弃整行。206 Content-Range 的
+		# resp_content_range_mismatch / resp_content_range_ambiguous 只覆盖
+		# top-level initial headers；multipart/byteranges 子 part 不在其中。
 		suspicious_flags: vector of string &log &optional;
 		http_events: vector of string &log &optional;
 	};
@@ -1944,10 +1958,11 @@ function prepare_l1(rec: HTTP::Info, st: TxnState)
 	if ( has_hdr(resp, "SERVER") )
 		rec$server_header = first_hdr(resp, "SERVER");
 
-	# L1 content_length_* 保持调研文档的“原始 Content-Length”语义：重复时后值
-	# 覆盖，空 token 不覆盖；不折叠 206 Content-Range。206 的有效长度只在 ext
-	# 的 *_body_len_declared/*_body_len_wire 中体现。cl_seen=false 时不存在可落
-	# 盘的原始 CL token，因此不需要 hdr_values 回退（该回退不可达）。
+	# L1 content_length_* 是原始 CL：最后一条带非空 MIME token 的 CL 头（每条
+	# 取 MIME 首 token 的值）；非空非法/负值置 0；空/无 token CL 不落盘（无 CL
+	# 时字段缺失）；206 Content-Range 不参与。206 的有效长度只在 ext 的
+	# *_body_len_declared/*_body_len_wire。cl_seen=false 时没有可落盘的原始
+	# CL token，hdr_values 回退不可达，故不保留重复解析。
 	if ( req$cl_seen )
 		rec$content_length_req = req$cl_last;
 	if ( resp$cl_seen )
