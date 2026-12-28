@@ -201,13 +201,24 @@ func integrationPayload(n int) []byte {
 
 func integrationMeta(t *testing.T, declared int) BodyStart {
 	t.Helper()
+	sensorID := "it-" + integrationRandomHex(t, 8)
+	uid := "CIt" + integrationRandomHex(t, 8)
+	transDepth := uint32(1)
+	isOrig := true
+	partSeq := uint32(0)
+	orig := "F"
+	if isOrig {
+		orig = "T"
+	}
+	bodyID := sha256Hex([]byte(fmt.Sprintf("gscb1|%s|%s|%d|%s|%d", sensorID, uid, transDepth, orig, partSeq)))
 	return BodyStart{
-		BodyID:        integrationRandomHex(t, 32),
-		TxKey:         "it:" + integrationRandomHex(t, 8),
-		SensorID:      "it-" + integrationRandomHex(t, 8),
-		UID:           "CIt" + integrationRandomHex(t, 8),
-		TransDepth:    1,
-		IsOrig:        true,
+		BodyID:        bodyID,
+		TxKey:         fmt.Sprintf("%s:%s:%d", sensorID, uid, transDepth),
+		SensorID:      sensorID,
+		UID:           uid,
+		TransDepth:    transDepth,
+		IsOrig:        isOrig,
+		PartSeq:       partSeq,
 		HTTPVersion:   "HTTP/1.1",
 		Method:        "POST",
 		URIRaw:        "/integration",
