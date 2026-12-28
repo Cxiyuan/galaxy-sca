@@ -159,6 +159,26 @@ def main() -> int:
     require("deferred_start" in (b.get("warnings") or []),
             "CNOCT200: missing deferred_start warning")
 
+    # P3-32: missing http_content_type with a valid CL keeps CL state.
+    e = one(ext, "CNOCT200CL", "http_ext row")
+    b = one(body, "CNOCT200CL", "body_meta final", final=True)
+    require(e.get("resp_body_len_declared") == 100,
+            "CNOCT200CL: ext declared != 100")
+    require(e.get("resp_body_len_wire") == 100,
+            "CNOCT200CL: ext wire != 100")
+    require("resp_body_close_delimited" not in flags(e),
+            "CNOCT200CL: unexpected close_delimited")
+    require(e.get("resp_body_complete") is True,
+            "CNOCT200CL: ext complete != true")
+    require(b.get("has_content_length") is True,
+            "CNOCT200CL: has_content_length != true")
+    require(b.get("body_len_declared") == 100 and b.get("body_size_wire") == 100,
+            "CNOCT200CL: body declared/wire != 100")
+    require(b.get("body_complete") is True,
+            "CNOCT200CL: body complete != true")
+    require("deferred_start" in (b.get("warnings") or []),
+            "CNOCT200CL: missing deferred_start warning")
+
     # P3-11 exclusions: neither a multipart Content-Type header nor a no-body
     # status may start a fallback body.
     for uid in ("CNOCTMULTIPART", "CNOCT204"):
@@ -344,6 +364,7 @@ def main() -> int:
 
     # P2-2: tokenless duplicate/valid-range orders and MIME token edge cases.
     for uid, declared in (("C200CLTHENCOMMENT", 100),
+                          ("C200COMMENTTHENCL", 100),
                           ("C200COMMACL", 1000),
                           ("C200QUOTEDCL", 1000),
                           ("C200NESTEDCL", 1000),
@@ -370,6 +391,17 @@ def main() -> int:
             "C200CLTHENCOMMENT: body wire alias != 100")
     require(b.get("declared_len") == b.get("body_len_declared") == 100,
             "C200CLTHENCOMMENT: declared alias mismatch")
+
+    # P3-33: tokenless -> valid CL order adopts the valid token.
+    row = one(http, "C200COMMENTTHENCL", "http.log row")
+    e = one(ext, "C200COMMENTTHENCL", "http_ext row")
+    b = one(body, "C200COMMENTTHENCL", "body_meta final", final=True)
+    require(row.get("content_length_resp") == 100,
+            "C200COMMENTTHENCL: L1 raw CL != 100")
+    require(e.get("resp_body_len_wire") == 100,
+            "C200COMMENTTHENCL: ext wire != 100")
+    require(b.get("body_size_wire") == 100 and b.get("size_wire") == 100,
+            "C200COMMENTTHENCL: body wire != 100")
 
     for uid in ("C206CRTHENCOMMENT", "C206COMMENTTHENCR"):
         e = one(ext, uid, "http_ext row")

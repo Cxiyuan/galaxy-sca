@@ -192,6 +192,14 @@ event zeek_init() &priority=-100
 	fx_body(c, fx_fill(100), 100, F, 0);
 	event connection_state_remove(c);
 
+	# P3-32: no http_content_type, but a valid CL exists and body starts on data.
+	c = fx_conn("CNOCT200CL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
 	# P2-15: Content-Range followed by malformed Content-Length.
 	c = fx_conn("C206CRBADCL");
 	fx_request(c);
@@ -355,6 +363,16 @@ event zeek_init() &priority=-100
 	fx_response(c, 200, "OK");
 	fx_hdr(c, F, "CONTENT-LENGTH", "100");
 	fx_hdr(c, F, "CONTENT-LENGTH", "(comment)");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# P3-33: tokenless CL followed by a valid CL must adopt the latter.
+	c = fx_conn("C200COMMENTTHENCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(comment)");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100");
 	fx_content_type(c, "application", "octet-stream");
 	fx_body(c, fx_fill(100), 100, F, 0);
 	event connection_state_remove(c);
