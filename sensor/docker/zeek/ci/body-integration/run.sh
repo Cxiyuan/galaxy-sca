@@ -91,7 +91,7 @@ sleep 3
 log "stopping Zeek"
 docker stop --time 20 "$CONTAINER" >/dev/null || true
 docker logs "$CONTAINER" > "$WORKDIR/zeek-stderr.log" 2>&1 || true
-sleep 2
+sleep 5
 
 kill "$UPLOADER_PID" >/dev/null 2>&1 || true
 wait "$UPLOADER_PID" >/dev/null 2>&1 || true
