@@ -1,0 +1,129 @@
+name: qa-uploader-s3
+
+on:
+  push:
+    branches: [qa/p2-8-minio-gate]
+    paths:
+      - ".github/workflows/qa-uploader-s3.yml"
+      - ".qa/uploader-s3-smoke.sh"
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Git ref containing the uploader sources and harness; empty uses the caller ref
+        type: string
+        required: false
+        default: ""
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Git ref containing the uploader sources and harness
+        type: string
+        required: false
+        default: main
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  s3:
+    name: Body uploader S3 integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout gate
+        uses: actions/checkout@v4
+
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref != '' && inputs.source_ref || (github.event_name == 'push' && 'feat/p2-8-integration-harness' || github.ref) }}
+          path: source
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: source/sensor/go.mod
+          cache-dependency-path: source/sensor/go.sum
+
+      - name: Generate MinIO TLS certs
+        run: |
+          set -euo pipefail
+          certs="$RUNNER_TEMP/minio-certs"
+          mkdir -p "$certs"
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
+            -keyout "$certs/private.key" -out "$certs/public.crt" \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+          chmod 644 "$certs/private.key" "$certs/public.crt"
+
+      - name: Start MinIO
+        run: |
+          set -euo pipefail
+          data="$RUNNER_TEMP/minio-data"
+          mkdir -p "$data"
+          chmod 0777 "$data"
+          docker run -d --name minio-it \
+            -p 9000:9000 \
+            -v "$data:/data" \
+            -v "$RUNNER_TEMP/minio-certs:/certs:ro" \
+            -e MINIO_ROOT_USER=galaxy-it \
+            -e MINIO_ROOT_PASSWORD=galaxy-it-secret \
+            alpine/minio@sha256:f93b327d2d9a81ef9d9a966d2c7fbe3ea4d657d23ed412566c20d488e9f73332 \
+            server /data --certs-dir /certs
+
+      - name: Wait for MinIO TLS
+        run: |
+          set -euo pipefail
+          curl --cacert "$RUNNER_TEMP/minio-certs/public.crt" \
+            --retry 60 --retry-delay 1 --retry-all-errors -fsS \
+            https://127.0.0.1:9000/minio/health/live >/dev/null
+
+      - name: Install mc
+        run: |
+          set -euo pipefail
+          url="https://github.com/minio/mc/releases/download/RELEASE.2025-08-13T08-35-41Z/mc.linux-amd64.RELEASE.2025-08-13T08-35-41Z"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/mc"
+          echo "01f866e9c5f9b87c2b09116fa5d7c06695b106242d829a8bb32990c00312e891  $RUNNER_TEMP/mc" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/mc"
+
+      - name: Create private bucket
+        env:
+          SSL_CERT_FILE: ${{ runner.temp }}/minio-certs/public.crt
+        run: |
+          set -euo pipefail
+          mc="$RUNNER_TEMP/mc"
+          "$mc" alias set it https://127.0.0.1:9000 galaxy-it galaxy-it-secret
+          "$mc" mb --ignore-existing it/galaxy-bodies-it
+          "$mc" anonymous set none it/galaxy-bodies-it || true
+          "$mc" ls it
+
+      - name: Run uploader S3 integration
+        env:
+          WORK: ${{ runner.temp }}/uploader-s3
+          EVIDENCE: ${{ runner.temp }}/uploader-s3-evidence
+          MINIO_ENDPOINT: https://127.0.0.1:9000
+          MINIO_BUCKET: galaxy-bodies-it
+          MINIO_ACCESS_KEY: galaxy-it
+          MINIO_SECRET_KEY: galaxy-it-secret
+          MINIO_CA_FILE: ${{ runner.temp }}/minio-certs/public.crt
+          SOURCE_DIR: ${{ github.workspace }}/source
+        run: .qa/uploader-s3-smoke.sh
+
+      - name: Dump MinIO log
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/uploader-s3-evidence"
+          docker logs minio-it > "$RUNNER_TEMP/uploader-s3-evidence/minio.log" 2>&1 || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-uploader-s3-evidence
+          path: ${{ runner.temp }}/uploader-s3-evidence
+          if-no-files-found: ignore
+
+      - name: Stop MinIO
+        if: always()
+        run: docker rm -f minio-it || true
