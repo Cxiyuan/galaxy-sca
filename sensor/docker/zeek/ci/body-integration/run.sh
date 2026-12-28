@@ -32,6 +32,7 @@ chmod 0755 "$WORKDIR"
 chmod 0777 "$WORKDIR/out"
 
 cat > "$WORKDIR/local.zeek" <<'EOF'
+@load base/init-bare
 @load sensor
 redef snaplen = 262144;
 redef GalaxyHTTP::sensor_id = "body-integration";
