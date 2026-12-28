@@ -1146,7 +1146,7 @@ function flush_chunks(id: string, rt: Runtime): Runtime
 		if ( id in body_hashes )
 			sha256_hash_update(body_hashes[id], block);
 		rt$sent_size += |block|;
-		rt$merge_buf = sub_bytes(rt$merge_buf, chunk_bytes,
+		rt$merge_buf = sub_bytes(rt$merge_buf, chunk_bytes + 1,
 		                         |rt$merge_buf| - chunk_bytes);
 		}
 	return rt;

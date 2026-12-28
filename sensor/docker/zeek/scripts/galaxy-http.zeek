@@ -956,7 +956,7 @@ function mime_first_token(value: string): string
 			local j = i + 1;
 			while ( j < end && mime_is_token_char(value[j]) )
 				j += 1;
-			return sub_bytes(value, i, j - i);
+			return sub_bytes(value, i + 1, j - i);
 			}
 
 		local skipped = mime_skip_lws_comments(value, i);
@@ -1034,7 +1034,7 @@ function mime_after_first_token(value: string): string
 			local j = i + 1;
 			while ( j < end && mime_is_token_char(value[j]) )
 				j += 1;
-			return sub_bytes(value, j, end - j);
+			return sub_bytes(value, j + 1, end - j);
 			}
 
 		local skipped = mime_skip_lws_comments(value, i);
