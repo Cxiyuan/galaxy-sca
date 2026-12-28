@@ -27,6 +27,13 @@ const (
 
 	rulesVolumeKey = "suricata-rules"
 	rulesSyncDir   = "/rules"
+
+	bodySockVolumeKey   = "body-sock"
+	bodySockDir         = "/run/galaxy-sca"
+	bodySockPath        = "/run/galaxy-sca/body.sock"
+	bodyUploaderUser    = "65532:65532"
+	bodyUploaderGroupID = "65532"
+	bodySockInitImage   = "busybox:1.36"
 )
 
 // composeData is the view of model.Config consumed by composeTemplate. All
@@ -35,12 +42,15 @@ const (
 type composeData struct {
 	ProjectName string
 
+	SensorID string
+
 	ZeekImage       string
 	ZeekCPUs        string
 	ZeekConfigDir   string
 	ZeekConfigMount string
 	ZeekLogMount    string
 	ZeekStateMount  string
+	BodySockMount   string
 
 	SuricataImage       string
 	SuricataCPUs        string
@@ -53,8 +63,17 @@ type composeData struct {
 	RulesImage     string
 	RulesSyncMount string
 
-	RulesVolumeKey  string
-	RulesVolumeName string
+	BodyUploaderImage   string
+	BodyUploaderEnvFile string
+	BodyUploaderUser    string
+	BodyUploaderGroupID string
+	BodySockPath        string
+	BodySockInitImage   string
+
+	RulesVolumeKey     string
+	RulesVolumeName    string
+	BodySockVolumeKey  string
+	BodySockVolumeName string
 }
 
 // composeTemplate renders the frozen Compose contract (task T4): both engines
@@ -85,10 +104,14 @@ services:
     cpuset: {{q .ZeekCPUs}}
     environment:
       ZEEK_CONFIG_DIR: {{q .ZeekConfigDir}}
+      GALAXY_SENSOR_ID: {{q .SensorID}}
+    group_add:
+      - {{q .BodyUploaderGroupID}}
     volumes:
       - {{q .ZeekConfigMount}}
       - {{q .ZeekLogMount}}
       - {{q .ZeekStateMount}}
+      - {{q .BodySockMount}}
     healthcheck:
       # The image healthcheck parses zeekctl status and requires every
       # manager/logger/proxy/worker node to be running; bare "zeekctl status"
@@ -100,6 +123,11 @@ services:
       timeout: "45s"
       retries: 12
       start_period: "30s"
+    depends_on:
+      body-sock-init:
+        condition: "service_completed_successfully"
+      body-uploader:
+        condition: "service_healthy"
 
   suricata:
     image: {{q .SuricataImage}}
@@ -139,9 +167,49 @@ services:
     volumes:
       - {{q .RulesSyncMount}}
 
+  # Docker creates a fresh named volume as root:root. The uploader runs as
+  # 65532, so make the shared socket directory writable before it starts.
+  body-sock-init:
+    image: {{q .BodySockInitImage}}
+    user: "0:0"
+    command: ["sh", "-c", "chown 65532:65532 /run/galaxy-sca && chmod 0770 /run/galaxy-sca"]
+    restart: "no"
+    volumes:
+      - {{q .BodySockMount}}
+
+  body-uploader:
+    image: {{q .BodyUploaderImage}}
+    user: {{q .BodyUploaderUser}}
+    command: ["--socket", {{q .BodySockPath}}]
+    env_file:
+      # The S3 credentials and endpoint live outside the rendered Compose
+      # file. Missing file fails startup but not compose config.
+      - path: {{q .BodyUploaderEnvFile}}
+        required: false
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - "ALL"
+    restart: "unless-stopped"
+    stop_grace_period: "20s"
+    volumes:
+      - {{q .BodySockMount}}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/galaxy-body-uploader", "--version"]
+      interval: "10s"
+      timeout: "3s"
+      retries: 3
+      start_period: "5s"
+    depends_on:
+      body-sock-init:
+        condition: "service_completed_successfully"
+
 volumes:
   {{.RulesVolumeKey}}:
     name: {{q .RulesVolumeName}}
+  {{.BodySockVolumeKey}}:
+    name: {{q .BodySockVolumeName}}
 `
 
 var composeTmpl = template.Must(template.New("docker-compose").
@@ -186,6 +254,7 @@ func newComposeData(cfg *model.Config) composeData {
 
 	return composeData{
 		ProjectName: cfg.Runtime.ProjectName,
+		SensorID:    cfg.Sensor.ID,
 
 		ZeekImage:       cfg.Engines.Zeek.Image,
 		ZeekCPUs:        formatCPUs(cfg.Capture.CPU.Zeek),
@@ -193,6 +262,7 @@ func newComposeData(cfg *model.Config) composeData {
 		ZeekConfigMount: bindMount(filepath.Join(renderedDir, engineZeek), zeekConfigDir, true),
 		ZeekLogMount:    bindMount(cfg.Logs.Zeek, zeekLogDir, false),
 		ZeekStateMount:  bindMount(filepath.Join(stateDir, engineZeek), zeekSpoolDir, false),
+		BodySockMount:   bodySockVolumeKey + ":" + bodySockDir,
 
 		SuricataImage:       cfg.Engines.Suricata.Image,
 		SuricataCPUs:        formatCPUs(cfg.Capture.CPU.Suricata),
@@ -205,8 +275,17 @@ func newComposeData(cfg *model.Config) composeData {
 		RulesImage:     cfg.Engines.Suricata.RulesImage,
 		RulesSyncMount: rulesVolumeKey + ":" + rulesSyncDir,
 
-		RulesVolumeKey:  rulesVolumeKey,
-		RulesVolumeName: cfg.Runtime.ProjectName + "-" + rulesVolumeKey,
+		BodyUploaderImage:   cfg.Engines.BodyUploader.Image,
+		BodyUploaderEnvFile: cfg.Engines.BodyUploader.EnvFile,
+		BodyUploaderUser:    bodyUploaderUser,
+		BodyUploaderGroupID: bodyUploaderGroupID,
+		BodySockPath:        bodySockPath,
+		BodySockInitImage:   bodySockInitImage,
+
+		RulesVolumeKey:     rulesVolumeKey,
+		RulesVolumeName:    cfg.Runtime.ProjectName + "-" + rulesVolumeKey,
+		BodySockVolumeKey:  bodySockVolumeKey,
+		BodySockVolumeName: cfg.Runtime.ProjectName + "-" + bodySockVolumeKey,
 	}
 }
 

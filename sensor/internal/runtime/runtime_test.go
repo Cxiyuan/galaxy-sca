@@ -85,6 +85,11 @@ func testConfig(t *testing.T) *model.Config {
 	cfg.Logs.Root = filepath.Join(state, "logs")
 	cfg.Logs.Zeek = filepath.Join(state, "logs", "zeek")
 	cfg.Logs.Suricata = filepath.Join(state, "logs", "suricata")
+	envFile := filepath.Join(state, "body-uploader.env")
+	if err := os.WriteFile(envFile, []byte("GALAXY_BODY_S3_ENDPOINT=http://minio:9000\n"), 0o600); err != nil {
+		t.Fatalf("write body uploader env file: %v", err)
+	}
+	cfg.Engines.BodyUploader.EnvFile = envFile
 
 	return cfg
 }
@@ -167,6 +172,57 @@ func TestCheck(t *testing.T) {
 
 	if _, err := os.Stat(manager.ComposePath()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Check must not write the compose file, stat error = %v", err)
+	}
+}
+
+func TestCheckRequiresUploaderEnvFile(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.Remove(cfg.Engines.BodyUploader.EnvFile); err != nil {
+		t.Fatalf("remove env file: %v", err)
+	}
+	runner := &fakeRunner{}
+	manager := New(cfg, runner)
+
+	err := manager.Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "body uploader env file") {
+		t.Fatalf("Check error = %v, want missing body uploader env file", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("commands = %d, want 0 before docker checks", len(runner.calls))
+	}
+}
+
+func TestUpRequiresUploaderEnvFile(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.Remove(cfg.Engines.BodyUploader.EnvFile); err != nil {
+		t.Fatalf("remove env file: %v", err)
+	}
+	runner := &fakeRunner{}
+	manager := New(cfg, runner)
+
+	err := manager.Up(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "body uploader env file") {
+		t.Fatalf("Up error = %v, want missing body uploader env file", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("commands = %d, want 0 before compose up", len(runner.calls))
+	}
+}
+
+func TestRestartRequiresUploaderEnvFile(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.Remove(cfg.Engines.BodyUploader.EnvFile); err != nil {
+		t.Fatalf("remove env file: %v", err)
+	}
+	runner := &fakeRunner{}
+	manager := New(cfg, runner)
+
+	err := manager.Restart(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "body uploader env file") {
+		t.Fatalf("Restart error = %v, want missing body uploader env file", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("commands = %d, want 0 before compose restart", len(runner.calls))
 	}
 }
 
