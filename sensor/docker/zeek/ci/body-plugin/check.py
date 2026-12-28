@@ -469,6 +469,16 @@ def main() -> int:
                 f"P2-3 record drift: {body_type} != {http_type}")
     require_in(body, "rt$produced_size < rt$declared_len",
                "P2-12 complete comparison uses delivered bytes")
+    require_in(body, 'to_lower(m$method) == "head"',
+               "HEAD method matching must be case-insensitive")
+    require_in(body, 'to_lower(m$method) == "connect"',
+               "CONNECT method matching must be case-insensitive")
+    require_in(body, "global ack_timeout_seconds: count = 660",
+               "P3-6 ACK timeout default must cover uploader body-timeout")
+    require_in(writer_cc, "std::min(1800.0", "P3-6 ACK timeout maximum")
+    for needle in ("kStartupGrace", "rt.preconnect = true",
+                   "connected_once_", "P3-7"):
+        require_in(writer_cc, needle, "P3-7 startup preconnect grace")
     require_in(body, "sub_bytes(rt$merge_buf, chunk_bytes + 1",
                "P3-24 merge buffer uses 1-based sub_bytes offset")
     # P3-4: both sensors normalize '|' so the body_id separator cannot collide.

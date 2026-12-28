@@ -125,6 +125,9 @@ private:
         bool end_enqueued = false;
         bool end_sent = false;
         bool aborting = false;
+        // P3-7: queued before the first successful connect; deadline bounds
+        // the startup grace so a missing uploader still fails explicitly.
+        bool preconnect = false;
         std::chrono::steady_clock::time_point deadline{};
     };
 
@@ -160,7 +163,7 @@ private:
 
     uint64_t queue_bytes_ = 8u << 20;
     uint64_t queue_frames_ = 64;
-    double ack_timeout_seconds_ = 5.0;
+    double ack_timeout_seconds_ = 660.0;
 
     std::string path_;
     std::string sensor_id_;
@@ -172,6 +175,7 @@ private:
     bool socket_up_ = false;
     bool connecting_ = false;
     bool connected_ = false; // socket is up and body frames may be queued
+    bool connected_once_ = false; // P3-7: startup grace only before first connect
     bool hello_sent_ = false;
     int fd_ = -1;
     uint64_t seq_ = 0;

@@ -41,6 +41,10 @@ const char* kErrSocketPath = "bad_socket_path";
 
 using Clock = std::chrono::steady_clock;
 
+// P3-7: bodies produced before the first uploader connection are queued for
+// this bounded startup window instead of failing immediately.
+constexpr auto kStartupGrace = std::chrono::seconds(30);
+
 void PutU16(std::string& buf, size_t off, uint16_t value) {
     buf[off] = static_cast<char>((value >> 8) & 0xFF);
     buf[off + 1] = static_cast<char>(value & 0xFF);
@@ -498,8 +502,8 @@ bool BodyWriter::Configure(std::string path, std::string sensor_id, uint64_t que
     if (queue_frames == 0)
         queue_frames = 64;
     if (ack_timeout_seconds <= 0.0)
-        ack_timeout_seconds = 5.0;
-    ack_timeout_seconds = std::max(1.0, std::min(30.0, ack_timeout_seconds));
+        ack_timeout_seconds = 660.0;
+    ack_timeout_seconds = std::max(1.0, std::min(1800.0, ack_timeout_seconds));
 
     std::lock_guard<std::mutex> lk(mu_);
     if (configured_) {
@@ -554,7 +558,10 @@ bool BodyWriter::Start(const std::string& body_id, const std::string& meta_json)
         last_error_ = kErrOversize;
         return false;
     }
-    if (!connected_) {
+    const bool preconnect = !connected_;
+    if (preconnect && (connected_once_ || stopping_)) {
+        // Only the first startup window is buffered; after a successful
+        // connection a later disconnect still fails bodies explicitly.
         last_error_ = kErrTransport;
         return false;
     }
@@ -570,6 +577,10 @@ bool BodyWriter::Start(const std::string& body_id, const std::string& meta_json)
     }
 
     Runtime rt;
+    if (preconnect) {
+        rt.preconnect = true;
+        rt.deadline = Clock::now() + kStartupGrace;
+    }
     rt.frames.push_back(Frame{static_cast<uint8_t>(FRAME_BODY_START), body_id, meta_json});
     bodies_.emplace(body_id, std::move(rt));
     total_bytes_ += wire;
@@ -882,6 +893,11 @@ void BodyWriter::StartConnectLocked() {
         fd_ = fd;
         socket_up_ = true;
         connected_ = true;
+        connected_once_ = true;
+        for (auto& entry : bodies_) {
+            entry.second.preconnect = false;
+            entry.second.deadline = {};
+        }
         hello_sent_ = false;
         seq_ = 0;
         last_in_seq_ = 0;
@@ -940,6 +956,11 @@ void BodyWriter::ConnectPoll() {
         connecting_ = false;
         socket_up_ = true;
         connected_ = true;
+        connected_once_ = true;
+        for (auto& entry : bodies_) {
+            entry.second.preconnect = false;
+            entry.second.deadline = {};
+        }
         hello_sent_ = false;
         seq_ = 0;
         last_in_seq_ = 0;
@@ -1423,26 +1444,43 @@ bool BodyWriter::HasSendableLocked() const {
 }
 
 void BodyWriter::CheckAckTimeouts() {
-    std::lock_guard<std::mutex> lk(mu_);
-    const auto now = Clock::now();
-    bool expired = false;
-    for (const auto& entry : bodies_) {
-        if (entry.second.end_sent && now >= entry.second.deadline) {
-            expired = true;
-            break;
+    std::vector<BodyResult> expired;
+    bool close_conn = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto now = Clock::now();
+        for (auto it = bodies_.begin(); it != bodies_.end();) {
+            auto& rt = it->second;
+            if (!rt.end_sent && rt.preconnect && now >= rt.deadline) {
+                // P3-7: bounded startup grace expired before the first
+                // connection.  Fail explicitly and release the slot.
+                expired.push_back(MakeFailure(it->first, "transport_error", true));
+                ready_.erase(std::remove(ready_.begin(), ready_.end(), it->first),
+                             ready_.end());
+                if (active_ == it->first)
+                    active_.clear();
+                it = bodies_.erase(it);
+                continue;
+            }
+            if (rt.end_sent && now >= rt.deadline) {
+                close_conn = true;
+                break;
+            }
+            ++it;
+        }
+
+        if (close_conn) {
+            // A timed-out BODY_END does not mean the uploader released its
+            // session: it may still be blocked in the S3 upload/finish path.
+            // Close the socket instead: uploader EOF cleanup aborts/releases
+            // the old session, and DisconnectLocked reports every affected
+            // body exactly once.
+            DisconnectLocked();
         }
     }
-    if (!expired)
-        return;
 
-    // A timed-out BODY_END does not mean the uploader released its session:
-    // it may still be blocked in the S3 upload/finish path.  Keeping this
-    // connection and sending the next BODY_START would be rejected as
-    // body_in_progress and close it (cascading failures).  Close the socket
-    // instead: uploader EOF cleanup aborts/releases the old session, and
-    // DisconnectLocked reports every affected body exactly once (ack_timeout
-    // for an already-sent BODY_END, transport_error otherwise).
-    DisconnectLocked();
+    for (auto& result : expired)
+        PushResult(std::move(result));
 }
 
 void BodyWriter::DisconnectLocked() {

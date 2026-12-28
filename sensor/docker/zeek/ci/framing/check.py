@@ -181,7 +181,7 @@ def main() -> int:
 
     # P3-11 exclusions: neither a multipart Content-Type header nor a no-body
     # status may start a fallback body.
-    for uid in ("CNOCTMULTIPART", "CNOCT204"):
+    for uid in ("CNOCTMULTIPART", "CNOCT204", "CNOBODYHEAD", "CNOBODYCONNECT"):
         require(by_uid(body, uid, final=True) == [],
                 f"{uid}: unexpected body_meta row")
 

@@ -13,7 +13,8 @@ using GalaxyBodyWriter = zeek::plugin::detail::GalaxyBody::BodyWriter;
 ## path: UNIX domain socket path (the uploader creates it).
 ## sensor_id: sensor identity used in HELLO and in the script-side tx_key.
 ## queue_bytes/queue_frames: bounded writer queue (0 selects the defaults).
-## ack_timeout: BODY_END -> final ACK deadline (clamped to 1s..30s).
+## ack_timeout: BODY_END -> final ACK deadline (clamped to 1s..1800s; the
+## script default covers the uploader's default 10m body timeout).
 ##
 ## Returns true when the writer thread is running.  This BIF never blocks on
 ## I/O; the connection itself is established by the writer thread.

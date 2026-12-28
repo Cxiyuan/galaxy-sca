@@ -45,6 +45,11 @@ function fx_request(c: connection)
 	event http_request(c, "GET", "/framing", "/framing", "1.1");
 	}
 
+function fx_request_as(c: connection, method: string)
+	{
+	event http_request(c, method, "/framing", "/framing", "1.1");
+	}
+
 function fx_response(c: connection, code: count, reason: string)
 	{
 	event http_reply(c, "1.1", code, reason);
@@ -461,5 +466,20 @@ event zeek_init() &priority=-100
 	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/-1");
 	fx_content_type(c, "application", "octet-stream");
 	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	# Method matching is case-insensitive: lowercase head/connect are no-body.
+	c = fx_conn("CNOBODYHEAD");
+	fx_request_as(c, "head");
+	fx_response(c, 200, "OK");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("CNOBODYCONNECT");
+	fx_request_as(c, "connect");
+	fx_response(c, 200, "Connection Established");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
 	event connection_state_remove(c);
 	}

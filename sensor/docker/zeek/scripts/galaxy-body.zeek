@@ -131,7 +131,11 @@ export {
 	global chunk_bytes: count = 64 * 1024 &redef;
 	global queue_bytes: count = 8 * 1024 * 1024 &redef;
 	global queue_frames: count = 64 &redef;
-	global ack_timeout_seconds: count = 5 &redef;
+	## BODY_END -> final ACK deadline.  Default 660s covers the uploader's
+	## default 10m body timeout plus margin (a shorter deadline would abort
+	## valid slow S3 work, especially after P2-9 closes the socket on timeout).
+	## Deployment should raise this when uploader body-timeout is larger.
+	global ack_timeout_seconds: count = 660 &redef;
 	global max_tracked_bodies: count = 1024 &redef;
 	## Per-message multipart leaf cap.  Bounds log/body_id work for malicious
 	## multipart bombs; only the first capped part triggers a warning.
@@ -961,14 +965,14 @@ function body_expected(m: MsgState, e: Entity): bool
 		# Transfer-Encoding.  A CL:0 request is an explicit empty body.
 		return e$has_cl || e$has_te;
 
-	if ( m?$method && m$method == "HEAD" )
+	if ( m?$method && to_lower(m$method) == "head" )
 		return F;
 	if ( m?$status_code )
 		{
 		local code = m$status_code;
 		if ( is_informational(code) || code == 204 || code == 304 )
 			return F;
-		if ( m$method == "CONNECT" && code >= 200 && code <= 299 )
+		if ( to_lower(m$method) == "connect" && code >= 200 && code <= 299 )
 			return F;
 		}
 	# P3-12: 205 is body-expected (Zeek ExpectReplyMessageBody); a 205 with
@@ -1577,8 +1581,8 @@ event zeek_init() &priority=4
 		chunk_bytes = 1024 * 1024 - 12;
 	if ( ack_timeout_seconds < 1 )
 		ack_timeout_seconds = 1;
-	if ( ack_timeout_seconds > 30 )
-		ack_timeout_seconds = 30;
+	if ( ack_timeout_seconds > 1800 )
+		ack_timeout_seconds = 1800;
 	if ( max_tracked_bodies == 0 )
 		max_tracked_bodies = 1;
 	if ( max_bodies_per_message == 0 )
