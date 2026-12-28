@@ -230,6 +230,8 @@ def main() -> int:
         require_in(body, needle, "P2-12/P3-11 body framing")
     require_in(body, "rt$produced_size < rt$declared_len",
                "P2-12 complete comparison uses delivered bytes")
+    require_in(body, "sub_bytes(rt$merge_buf, chunk_bytes + 1",
+               "P3-24 merge buffer uses 1-based sub_bytes offset")
     # P3-4: both sensors normalize '|' so the body_id separator cannot collide.
     require_in(body, r'gsub(sensor_id, /\|/, "-")',
                "P3-4 sensor_id '|' normalization")

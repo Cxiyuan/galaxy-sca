@@ -194,6 +194,10 @@ export {
 		cl_seen: bool &default=F;
 		cl_last: count &default=0;
 		cl_count: count &default=0;
+		## Last non-empty CL token was invalid/negative.  Combined with a
+		## valid Content-Range this is a header-order-dependent
+		## HTTP.cc ambiguity; complete/short verdicts become conservative.
+		cl_last_bad: bool &default=F;
 		# Effective analyzer content_length evidence (CL token and/or 206
 		# Content-Range).  eff_len follows HTTP.cc header order: valid CL takes
 		# max(current, range_length), CR with no positive length supplies
@@ -1190,6 +1194,14 @@ function declared_content_length(d: DirState): count
 	return out;
 	}
 
+## P2-15: a valid 206 range combined with the last non-empty CL being invalid
+## makes HTTP.cc's effective length header-order dependent.  Treat framing as
+## unverified instead of letting ext/body_meta disagree.
+function dir_content_range_ambiguous(d: DirState): bool
+	{
+	return d$cr_valid && d$cl_last_bad;
+	}
+
 function has_decoding_content_encoding(d: DirState): bool
 	{
 	# http_message_stat.body_length is decoded for gzip/deflate; it cannot be
@@ -1214,6 +1226,8 @@ function dir_declared_short(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 	# A malformed 206 Content-Range is a framing-unverified condition; do not
 	# derive a possibly false short/complete verdict from it.
 	if ( d$cr_invalid )
+		return F;
+	if ( dir_content_range_ambiguous(d) )
 		return F;
 
 	local cl = declared_content_length(d);
@@ -1301,6 +1315,8 @@ function dir_body_complete(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 			return F;
 		if ( d$cr_invalid )
 			return F;
+		if ( dir_content_range_ambiguous(d) )
+			return F;
 		if ( has_decoding_content_encoding(d) )
 			return F;
 		if ( has_te(d) )
@@ -1328,6 +1344,8 @@ function dir_body_complete(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 	if ( dir_declared_short(rec, d, is_orig) )
 		return F;
 	if ( d$cr_invalid )
+		return F;
+	if ( dir_content_range_ambiguous(d) )
 		return F;
 	if ( has_decoding_content_encoding(d) )
 		return F;
@@ -2409,10 +2427,12 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		add_flag(flags, "req_body_framing_unverified");
 	if ( ! dir_no_body(rec, F) &&
 	     (has_te(resp) || has_decoding_content_encoding(resp) ||
-	      resp$cr_invalid) )
+	      resp$cr_invalid || dir_content_range_ambiguous(resp)) )
 		add_flag(flags, "resp_body_framing_unverified");
 	if ( resp$cr_mismatch )
 		add_flag(flags, "resp_content_range_mismatch");
+	if ( dir_content_range_ambiguous(resp) )
+		add_flag(flags, "resp_content_range_ambiguous");
 	# P1-2: framing evidence follows the analyzer's accepted CL token, not
 	# mere header presence.  An empty/no-token CL does not declare a length,
 	# so the body remains close-delimited evidence.  A valid 206 Content-Range
@@ -2835,6 +2855,7 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 				if ( parsed$ok && ! parsed$negative )
 					{
 					d$cl_last = parsed$value;
+					d$cl_last_bad = F;
 					d$eff_seen = T;
 					d$eff_len = d$cl_last;
 					# HTTP.cc: on a 206 after a valid Content-Range,
@@ -2850,6 +2871,7 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 					# HTTP.cc bad-CL branch: content_length=0; unlike the
 					# valid branch it does not re-apply the range maximum.
 					d$cl_last = 0;
+					d$cl_last_bad = T;
 					d$eff_seen = T;
 					d$eff_len = 0;
 					}

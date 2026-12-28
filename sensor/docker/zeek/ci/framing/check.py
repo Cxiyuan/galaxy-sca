@@ -135,6 +135,73 @@ def main() -> int:
     require("deferred_start" in (b.get("warnings") or []),
             "CNOCT200: missing deferred_start warning")
 
+    # P3-11 exclusions: neither a multipart Content-Type header nor a no-body
+    # status may start a fallback body.
+    for uid in ("CNOCTMULTIPART", "CNOCT204"):
+        require(by_uid(body, uid, final=True) == [],
+                f"{uid}: unexpected body_meta row")
+
+    # P3-25: L1 keeps raw CL while ext uses the effective 206 length.
+    row = one(http, "C206CL100R200", "http.log row")
+    require(row.get("content_length_resp") == 100,
+            "C206CL100R200: L1 content_length_resp != raw 100")
+    e = one(ext, "C206CL100R200", "http_ext row")
+    require(e.get("resp_body_len_declared") == 200,
+            "C206CL100R200: ext declared != effective 200")
+    require("resp_content_range_mismatch" in flags(e),
+            "C206CL100R200: missing resp_content_range_mismatch")
+    row = one(http, "C206NOCLSHORT", "http.log row")
+    require("content_length_resp" not in row,
+            "C206NOCLSHORT: L1 raw CL unexpectedly present")
+    e = one(ext, "C206CLEQR200", "http_ext row")
+    require("resp_content_range_mismatch" not in flags(e),
+            "C206CLEQR200: unexpected resp_content_range_mismatch")
+
+    # P2-15: valid range + malformed CL is order-dependent on HTTP.cc; both
+    # sides must be conservative and agree.
+    for uid, declared in (("C206CRBADCL", 0), ("C206BADCLCR", 200)):
+        e = one(ext, uid, "http_ext row")
+        b = one(body, uid, "body_meta final", final=True)
+        row = one(http, uid, "http.log row")
+        require(row.get("content_length_resp") == 0,
+                f"{uid}: L1 content_length_resp != 0 for bad CL")
+        require(e.get("resp_body_len_declared") == declared,
+                f"{uid}: ext declared {e.get('resp_body_len_declared')} != {declared}")
+        require(b.get("body_len_declared") == declared,
+                f"{uid}: body declared {b.get('body_len_declared')} != {declared}")
+        require(e.get("resp_body_complete") is False,
+                f"{uid}: ext complete != false")
+        require(b.get("body_complete") is False,
+                f"{uid}: body complete != false")
+        require("resp_content_range_ambiguous" in flags(e),
+                f"{uid}: ext missing resp_content_range_ambiguous")
+        require("content_range_ambiguous" in (b.get("warnings") or []),
+                f"{uid}: body missing content_range_ambiguous warning")
+
+    # P3-23: tab between byte unit and range is invalid on both sides.
+    e = one(ext, "C206TABCR", "http_ext row")
+    b = one(body, "C206TABCR", "body_meta final", final=True)
+    require("resp_body_framing_unverified" in flags(e),
+            "C206TABCR: ext framing_unverified missing")
+    require(e.get("resp_body_complete") is False,
+            "C206TABCR: ext complete != false")
+    require(b.get("body_complete") is False,
+            "C206TABCR: body complete != false")
+    require("content_range_invalid" in (b.get("warnings") or []),
+            "C206TABCR: body content_range_invalid missing")
+
+    # P3-24: >64 KiB body still completes with the effective declared length.
+    e = one(ext, "C206BIG100K", "http_ext row")
+    b = one(body, "C206BIG100K", "body_meta final", final=True)
+    require(e.get("resp_body_len_declared") == 100000,
+            "C206BIG100K: ext declared != 100000")
+    require(e.get("resp_body_complete") is True,
+            "C206BIG100K: ext complete != true")
+    require(b.get("body_len_declared") == 100000,
+            "C206BIG100K: body declared != 100000")
+    require(b.get("body_complete") is True,
+            "C206BIG100K: body complete != true")
+
     print("framing fixture: OK")
     return 0
 

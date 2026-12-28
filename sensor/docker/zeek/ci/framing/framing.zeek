@@ -73,6 +73,11 @@ function fx_body(c: connection, data: string, body_len: count,
 
 event zeek_init() &priority=-100
 	{
+	# Guard the 1-based sub_bytes contract used by MIME token extraction and
+	# the body merge-buffer consumption (P3-24).
+	if ( sub_bytes("0123456789", 4, 6) != "345678" )
+		Reporter::error("framing fixture: sub_bytes start is not 1-based");
+
 	# 205 CL:0: intentionally a zero-byte body object (P3-12).
 	local c = fx_conn("C205CL0");
 	fx_request(c);
@@ -185,6 +190,59 @@ event zeek_init() &priority=-100
 	fx_request(c);
 	fx_response(c, 200, "OK");
 	fx_hdr(c, F, "CONTENT-LENGTH", "100");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# P2-15: Content-Range followed by malformed Content-Length.
+	c = fx_conn("C206CRBADCL");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_hdr(c, F, "CONTENT-LENGTH", "abc");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	# P2-15: malformed Content-Length followed by Content-Range.
+	c = fx_conn("C206BADCLCR");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "abc");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	# P3-23: tab between the byte unit and range is invalid on both senders.
+	c = fx_conn("C206TABCR");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes\t0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# P3-24: body larger than the 64 KiB chunk flush boundary.
+	c = fx_conn("C206BIG100K");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100000), 100000, F, 0);
+	event connection_state_remove(c);
+
+	# P3-11 exclusions: multipart header and no-body status must not fall back.
+	c = fx_conn("CNOCTMULTIPART");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100");
+	fx_hdr(c, F, "CONTENT-TYPE", "multipart/form-data; boundary=x");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("CNOCT204");
+	fx_request(c);
+	fx_response(c, 204, "No Content");
 	fx_body(c, fx_fill(100), 100, F, 0);
 	event connection_state_remove(c);
 	}

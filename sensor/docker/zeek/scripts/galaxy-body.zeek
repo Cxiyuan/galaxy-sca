@@ -216,6 +216,8 @@ type Runtime: record {
 	## P2-12: malformed/unsupported 206 Content-Range.  Keeps framing
 	## unverified even if the delivered bytes match the CL.
 	range_invalid: bool &default=F;
+	## P2-15: valid range plus a bad (non-empty) CL is header-order dependent.
+	range_ambiguous: bool &default=F;
 	merge_buf: string &default="";
 	started_ts: time;
 	done_ts: time &optional;
@@ -257,6 +259,12 @@ type Entity: record {
 	## token prefixes such as "1000junk"; those keep the analyzer's CL but are
 	## not safe for the explicit short-body comparison (P2-6).
 	cl_exact: bool &default=F;
+	## P2-15: last non-empty CL token was invalid; with a valid 206 range this
+	## is the same header-order-dependent ambiguity as HTTP.cc.
+	cl_last_bad: bool &default=F;
+	## Effective declared length accumulated in header order (CL/CR).
+	eff_seen: bool &default=F;
+	eff_len: count &default=0;
 	## P2-12: 206 Content-Range evidence (response only).
 	cr_seen: bool &default=F;
 	cr_valid: bool &default=F;
@@ -485,19 +493,10 @@ function ce_is_decoded(ce: string): bool
 	return non_identity == 1;
 	}
 
-function parse_content_length(value: string): count
-	{
-	local text = strip(value);
-	# 19 digits always fit in uint64; longer values are treated as invalid.
-	if ( text == "" || |text| > 19 || ! (/^[0-9]+$/ in text) )
-		return 0;
-	return to_count(text);
-	}
-
 ## P2-6: only an exact decimal CL is safe for the explicit declared-vs-sent
 ## comparison.  MIME token semantics accept "1000junk" as CL=1000, but this
-## script intentionally keeps the conservative stat-based verdict for values
-## whose declared length is ambiguous.
+## script keeps the conservative verdict for values whose declared length is
+## ambiguous.
 function cl_is_exact(value: string): bool
 	{
 	local text = strip(value);
@@ -601,18 +600,15 @@ function parse_body_content_range(value: string): BodyContentRange
 	return out;
 	}
 
-## P2-12: effective declared length for body_meta and completion.  A valid
+## P2-12: effective declared length accumulated in header order.  A valid
 ## 206 Content-Range supplies range_length when CL is absent/0; otherwise the
-## analyzer effective length is max(CL, range_length).
+## analyzer effective length is max(CL, range_length).  P2-15: a later invalid
+## non-empty CL resets the effective length to 0, matching HTTP.cc.
 function body_effective_declared_len(e: Entity): count
 	{
-	if ( e$cr_valid )
-		{
-		if ( e$has_cl && e$cl > 0 )
-			return e$cl > e$cr_length ? e$cl : e$cr_length;
-		return e$cr_length;
-		}
-	return e$has_cl ? e$cl : 0;
+	if ( e$eff_seen )
+		return e$eff_len;
+	return 0;
 	}
 
 ## P2-6/P2-12: explicit declared-vs-delivered comparison is safe only for a
@@ -624,7 +620,14 @@ function body_declared_comparable(e: Entity): bool
 		return F;
 	if ( e$cr_valid )
 		return T;
-	return e$has_cl && e$cl_exact;
+	return e$eff_seen && e$cl_exact;
+	}
+
+## P2-15: valid range plus bad CL is header-order dependent in HTTP.cc; make
+## both body_meta and http_ext conservative rather than divergent.
+function body_range_ambiguous(e: Entity): bool
+	{
+	return e$cr_valid && e$cl_last_bad;
 	}
 
 ## P3-11: multipart/message top-level entities must never be treated as a
@@ -1080,6 +1083,7 @@ function start_body(c: connection, m: MsgState, e: Entity): Entity
 	rt$declared_len = body_effective_declared_len(e);
 	rt$cl_comparable = body_declared_comparable(e);
 	rt$range_invalid = e$cr_invalid;
+	rt$range_ambiguous = body_range_ambiguous(e);
 
 	body_meta[id] = x;
 	body_rt[id] = rt;
@@ -1239,6 +1243,11 @@ function finalize_body(c: connection, id: string, stat: http_message_stat,
 		{
 		complete = F;
 		m$warnings = add_warning(m$warnings, "content_range_invalid");
+		}
+	if ( rt$range_ambiguous )
+		{
+		complete = F;
+		m$warnings = add_warning(m$warnings, "content_range_ambiguous");
 		}
 
 	# P2-6/P2-12: stat alone does not prove a short declared body on a clean
@@ -1697,8 +1706,31 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 	else if ( name == "CONTENT-LENGTH" )
 		{
 		e$has_cl = T;
-		e$cl = parse_content_length(value);
-		e$cl_exact = cl_is_exact(value);
+		local text = strip(value);
+		if ( text != "" )
+			{
+			local parsed = parse_body_uint(text);
+			if ( parsed$ok )
+				{
+				e$cl = parsed$value;
+				e$cl_exact = cl_is_exact(value);
+				e$cl_last_bad = F;
+				e$eff_seen = T;
+				e$eff_len = e$cl;
+				if ( e$cr_valid && e$cr_length > e$eff_len )
+					e$eff_len = e$cr_length;
+				}
+			else
+				{
+				# HTTP.cc bad-CL branch: content_length=0 and the range
+				# maximum is not re-applied.
+				e$cl = 0;
+				e$cl_exact = F;
+				e$cl_last_bad = T;
+				e$eff_seen = T;
+				e$eff_len = 0;
+				}
+			}
 		}
 	else if ( name == "CONTENT-RANGE" )
 		{
@@ -1711,6 +1743,16 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 				{
 				e$cr_valid = T;
 				e$cr_length = cr$length;
+				if ( e$eff_seen && e$eff_len > 0 )
+					{
+					if ( cr$length > e$eff_len )
+						e$eff_len = cr$length;
+					}
+				else
+					{
+					e$eff_seen = T;
+					e$eff_len = cr$length;
+					}
 				}
 			if ( cr$invalid )
 				e$cr_invalid = T;
@@ -2215,6 +2257,12 @@ event zeek_done() &priority=0
 			m$complete = F;
 			m$body_complete = F;
 			m$warnings = add_warning(m$warnings, "content_range_invalid");
+			}
+		if ( rt$range_ambiguous )
+			{
+			m$complete = F;
+			m$body_complete = F;
+			m$warnings = add_warning(m$warnings, "content_range_ambiguous");
 			}
 
 		# P2-6/P2-12: shutdown/removal path has no http_message_stat; a
