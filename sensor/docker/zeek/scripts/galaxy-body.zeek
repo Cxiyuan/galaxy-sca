@@ -75,8 +75,10 @@ export {
 
 		# Contract §5 canonical names. The short aliases declared_len/size_decoded/
 		# size_wire/sha256/complete are deprecated but retained for older rows.
-		body_len_declared: count &log;
-		declared_len: count &log;   # deprecated alias of body_len_declared
+		# P1-1: declared length is optional.  Tokenless CL (e.g. "(comment)")
+		# keeps has_content_length=true but omits these fields; CL:0 writes 0.
+		body_len_declared: count &log &optional;
+		declared_len: count &log &optional;   # deprecated alias of body_len_declared
 		# P2-12: body_len_declared is the analyzer-effective 206 length
 		# (max(CL, range_length) or range-only).  has_content_length below
 		# still reflects CL header presence.
@@ -208,9 +210,10 @@ type Runtime: record {
 	truncated: bool &default=F;
 	cap: count &default=0;
 	initial_scope: string &default="full";
-	## P2-6: declared_len can be compared with sent_size only for a top-level,
-	## non-truncated, non-TE entity whose Content-Encoding leaves wire length
-	## unchanged (no CE/identity/br) and whose CL was an exact decimal.
+	## P2-6/P2-2: declared_len is compared with produced_size (delivered bytes)
+	## for a top-level, non-truncated, non-TE entity whose Content-Encoding is
+	## passthrough and whose CL token parsed as a non-negative numeric prefix
+	## ("1000junk" included), or whose 206 Content-Range is valid.
 	cl_comparable: bool &default=F;
 	declared_len: count &default=0;
 	## P2-12: malformed/unsupported 206 Content-Range.  Keeps framing
@@ -256,10 +259,6 @@ type Entity: record {
 	charset: string &default="";
 	cl: count &default=0;
 	has_cl: bool &default=F;
-	## The last CL value was an unambiguous decimal (after OWS).  MIME accepts
-	## token prefixes such as "1000junk"; those keep the analyzer's CL but are
-	## not safe for the explicit short-body comparison (P2-6).
-	cl_exact: bool &default=F;
 	## P2-15: last non-empty CL token was invalid; with a valid 206 range this
 	## is the same header-order-dependent ambiguity as HTTP.cc.
 	cl_last_bad: bool &default=F;
@@ -470,6 +469,8 @@ function add_warning_list(warnings: vector of string, csv: string): vector of st
 	return warnings;
 	}
 
+## P2-3 scope note: only CL/Content-Range use the MIME tokenizer below; CE
+## stays split/strip and is not part of the tokenizer-equivalence guard.
 function ce_is_decoded(ce: string): bool
 	{
 	# Zeek's HTTP analyzer picks the FIRST Content-Encoding token and only
@@ -492,16 +493,6 @@ function ce_is_decoded(ce: string): bool
 	if ( first != "gzip" && first != "x-gzip" && first != "deflate" )
 		return F;
 	return non_identity == 1;
-	}
-
-## P2-6: only an exact decimal CL is safe for the explicit declared-vs-sent
-## comparison.  MIME token semantics accept "1000junk" as CL=1000, but this
-## script keeps the conservative verdict for values whose declared length is
-## ambiguous.
-function cl_is_exact(value: string): bool
-	{
-	local text = strip(value);
-	return text != "" && text == /^[0-9]+$/;
 	}
 
 ## Content-Encoding values where Zeek delivers bytes with unchanged length:
@@ -730,16 +721,17 @@ function body_effective_declared_len(e: Entity): count
 	return 0;
 	}
 
-## P2-6/P2-12: explicit declared-vs-delivered comparison is safe only for a
-## top-level, non-TE entity delivered without decompression, with an exact CL
-## or a valid 206 Content-Range.
+## P2-6/P2-12/P2-2: explicit declared-vs-delivered comparison is safe for any
+## successfully parsed non-negative CL token (including numeric prefixes like
+## "1000junk"), or a valid 206 Content-Range; still requires top-level, no TE
+## and no decompression.  This keeps body_meta aligned with http_ext.
 function body_declared_comparable(e: Entity): bool
 	{
 	if ( e$has_te || e$part_seq != 0 || ! ce_is_passthrough(e$content_encoding) )
 		return F;
 	if ( e$cr_valid )
 		return T;
-	return e$eff_seen && e$cl_exact;
+	return e$eff_seen && ! e$cl_last_bad;
 	}
 
 ## P2-15: valid range plus bad CL is header-order dependent in HTTP.cc; make
@@ -1017,13 +1009,18 @@ function build_info(c: connection, m: MsgState, e: Entity, id: string,
 	x$content_type = ctype;
 	x$content_encoding = cenc;
 	x$charset = cs;
-	# P2-12: body_len_declared is the analyzer-effective length (206 max(CL,
-	# range_length)); has_content_length still reflects CL header presence.
-	x$declared_len = decl;
-	x$body_len_declared = decl;
+	# P2-12/P1-1: body_len_declared is the analyzer-effective length (206
+	# max(CL, range_length)); has_content_length still reflects CL header
+	# presence.  Tokenless CL keeps has_content_length=true but leaves declared
+	# and wire fields absent, so no-CL / CL:0 / tokenless-CL stay distinct.
+	if ( e$eff_seen )
+		{
+		x$declared_len = decl;
+		x$body_len_declared = decl;
+		}
 	x$size_decoded = 0;
 	x$body_size_decoded = 0;
-	if ( (e$has_cl || e$cr_valid) && ! e$has_te )
+	if ( e$eff_seen && ! e$has_te )
 		{
 		x$size_wire = decl;
 		x$body_size_wire = decl;
@@ -1357,7 +1354,10 @@ function finalize_body(c: connection, id: string, stat: http_message_stat,
 		}
 
 	# P2-12: malformed 206 Content-Range keeps framing unverified even when
-	# the delivered bytes look complete.
+	# the delivered bytes look complete.  The comparison below still records
+	# byte-gap/declared_short evidence; http_ext suppresses short in favor of
+	# resp_body_framing_unverified, which is intentional (body keeps the byte
+	# evidence, ext keeps the framing verdict).
 	if ( rt$range_invalid )
 		{
 		complete = F;
@@ -1373,6 +1373,8 @@ function finalize_body(c: connection, id: string, stat: http_message_stat,
 	# FIN.  Compare declared length with the bytes actually delivered by Zeek
 	# (produced_size, not the uploader-queue sent_size: body_complete is a
 	# protocol-layer verdict and must not change when the uploader is down).
+	# Only the short direction is flagged, matching http_ext; no synthetic
+	# declared_exceeded verdict is produced for CL:0/-0 cases.
 	if ( ! rt$truncated && rt$cl_comparable )
 		{
 		local delivered = rt$produced_size;
@@ -1383,11 +1385,6 @@ function finalize_body(c: connection, id: string, stat: http_message_stat,
 			if ( missing > gap )
 				gap = missing;
 			m$warnings = add_warning(m$warnings, "declared_short");
-			}
-		else if ( delivered > rt$declared_len )
-			{
-			complete = F;
-			m$warnings = add_warning(m$warnings, "declared_exceeded");
 			}
 		}
 
@@ -1832,7 +1829,6 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 			if ( parsed$ok && ! parsed$negative )
 				{
 				e$cl = parsed$value;
-				e$cl_exact = cl_is_exact(value);
 				e$cl_last_bad = F;
 				e$eff_seen = T;
 				e$eff_len = e$cl;
@@ -1844,7 +1840,6 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 				# HTTP.cc bad-CL branch: content_length=0 and the range
 				# maximum is not re-applied.
 				e$cl = 0;
-				e$cl_exact = F;
 				e$cl_last_bad = T;
 				e$eff_seen = T;
 				e$eff_len = 0;

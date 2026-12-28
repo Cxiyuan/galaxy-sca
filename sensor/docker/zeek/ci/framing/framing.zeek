@@ -189,7 +189,6 @@ event zeek_init() &priority=-100
 	c = fx_conn("CNOCT200");
 	fx_request(c);
 	fx_response(c, 200, "OK");
-	fx_hdr(c, F, "CONTENT-LENGTH", "100");
 	fx_body(c, fx_fill(100), 100, F, 0);
 	event connection_state_remove(c);
 
@@ -288,5 +287,161 @@ event zeek_init() &priority=-100
 	fx_hdr(c, F, "CONTENT-LENGTH", "(comment)");
 	fx_content_type(c, "application", "octet-stream");
 	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# P2-1: comment-prefixed exact token + short body must be declared-short.
+	c = fx_conn("C200COMMENTSHORT");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(comment) 100");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(50), 50, F, 0);
+	event connection_state_remove(c);
+
+	# P2-2: numeric-prefix token ("1000junk") must compare like http_ext.
+	c = fx_conn("C200TOKENSHORT");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "1000junk");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(400), 400, F, 0);
+	event connection_state_remove(c);
+
+	# Over-delivery and CL:0/-0 + non-empty body align with http_ext (no short).
+	c = fx_conn("C200OVERDELIVERY");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C200CL0BODY");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "0");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C200NEGZEROBODY");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "-0");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# Additional numeric-prefix tokens.
+	c = fx_conn("C200DECIMALCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "1000.5");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(1000), 1000, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C200DASHCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "1000-34");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(1000), 1000, F, 0);
+	event connection_state_remove(c);
+
+	# P2-2: duplicate tokenless CL must not overwrite a previous valid CL.
+	c = fx_conn("C200CLTHENCOMMENT");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(comment)");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# P2-2: valid range plus tokenless CL in both header orders.
+	c = fx_conn("C206CRTHENCOMMENT");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(comment)");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C206COMMENTTHENCR");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(comment)");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	# P2-2/P2-3: MIME punctuation/comments around the first token.
+	c = fx_conn("C200COMMACL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", ",1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(1000), 1000, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C200QUOTEDCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "\"1000\"");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(1000), 1000, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C200NESTEDCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(a(b)c)1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(1000), 1000, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C200ESCAPEDCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(a\\)b)1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(1000), 1000, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C200UNCLOSEDCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "(gzip");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# P2-2: int64 overflow CL and range.
+	c = fx_conn("C200OVERFLOWCL");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "9223372036854775808");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	c = fx_conn("C206OVERRANGECR");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-9223372036854775807/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# P2-2: negative instance is valid-range but conservative-invalid.
+	c = fx_conn("C206NEGINSTANCE");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/-1");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
 	event connection_state_remove(c);
 	}

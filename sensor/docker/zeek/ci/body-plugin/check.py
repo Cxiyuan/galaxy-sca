@@ -19,6 +19,7 @@ FILES = {
     "dockerfile": ZEEK_ROOT / "Dockerfile",
     "sensor_zeek": ZEEK_ROOT / "scripts" / "sensor.zeek",
     "body_zeek": ZEEK_ROOT / "scripts" / "galaxy-body.zeek",
+    "http_zeek": ZEEK_ROOT / "scripts" / "galaxy-http.zeek",
     "cmake": ZEEK_ROOT / "body-plugin" / "CMakeLists.txt",
     "bif": ZEEK_ROOT / "body-plugin" / "src" / "body.bif",
     "plugin_cc": ZEEK_ROOT / "body-plugin" / "src" / "Plugin.cc",
@@ -48,6 +49,171 @@ def require_in(text: str, needle: str, msg: str) -> None:
 
 def require_re(text: str, pattern: str, msg: str, flags: int = 0) -> None:
     require(re.search(pattern, text, flags) is not None, f"{msg}: pattern {pattern!r} not found")
+
+
+_REGEX_PREV_CHARS = set("=(,[{:;!&|?+-*%<>~^")
+_REGEX_PREV_WORDS = {"return", "if", "while", "for", "in", "and", "or", "not",
+                     "case", "switch"}
+
+
+def _lex(text: str):
+    """Yield (kind, value, start, end) for Zeek-ish code.
+
+    kind is code/word/punct/space/string/regex/comment.  Slash is treated as a
+    regex start only in expression position; division after an operand stays
+    code.  This is intentionally a small lexer for the MIME helper subset.
+    """
+    i = 0
+    n = len(text)
+    prev_char = ""
+    prev_word = ""
+    while i < n:
+        ch = text[i]
+        if ch == "#":
+            end = text.find("\n", i)
+            if end < 0:
+                end = n
+            yield ("comment", text[i:end], i, end)
+            i = end
+            continue
+        if ch == '"':
+            j = i + 1
+            escaped = False
+            while j < n:
+                cur = text[j]
+                if escaped:
+                    escaped = False
+                elif cur == "\\":
+                    escaped = True
+                elif cur == '"':
+                    j += 1
+                    break
+                j += 1
+            yield ("string", text[i:j], i, j)
+            prev_char, prev_word = "S", ""
+            i = j
+            continue
+        if ch == "/" and (prev_char == "" or prev_char in _REGEX_PREV_CHARS or
+                          prev_word in _REGEX_PREV_WORDS):
+            j = i + 1
+            escaped = False
+            closed = False
+            while j < n:
+                cur = text[j]
+                if escaped:
+                    escaped = False
+                elif cur == "\\":
+                    escaped = True
+                elif cur == "/":
+                    j += 1
+                    closed = True
+                    break
+                elif cur == "\n":
+                    break
+                j += 1
+            if closed:
+                yield ("regex", text[i:j], i, j)
+                prev_char, prev_word = "R", ""
+                i = j
+                continue
+        if ch.isspace():
+            yield ("space", ch, i, i + 1)
+            i += 1
+            continue
+        if ch.isalnum() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            word = text[i:j]
+            yield ("word", word, i, j)
+            prev_char, prev_word = word[-1], word
+            i = j
+            continue
+        yield ("punct", ch, i, i + 1)
+        prev_char, prev_word = ch, ""
+        i += 1
+
+
+def masked_code(text: str) -> str:
+    """Blank out strings/regex/comments while preserving offsets."""
+    mask = list(text)
+    for kind, _value, start, end in _lex(text):
+        if kind in ("string", "regex", "comment"):
+            for i in range(start, end):
+                mask[i] = " "
+    return "".join(mask)
+
+
+def record_block(text: str, name: str) -> str:
+    """Return the body of `type <name>: record { ... }` via brace counting."""
+    masked = masked_code(text)
+    match = re.search(rf"type\s+{re.escape(name)}\s*:\s*record\s*\{{", masked)
+    if match is None:
+        return ""
+    start = match.end() - 1
+    depth = 0
+    for i in range(start, len(masked)):
+        ch = masked[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return ""
+
+
+def function_block(text: str, name: str) -> str:
+    """Return the `{ ... }` body of `function <name>(...)` via brace counting."""
+    masked = masked_code(text)
+    match = re.search(rf"function\s+{re.escape(name)}\s*\(", masked)
+    if match is None:
+        return ""
+    start = masked.find("{", match.end())
+    if start < 0:
+        return ""
+    depth = 0
+    for i in range(start, len(masked)):
+        ch = masked[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return ""
+
+
+def normalized_body_impl(block: str) -> str:
+    """Normalize a body MIME helper for equality with its GalaxyHTTP twin.
+
+    Comments/whitespace are dropped only in code; strings and regex literals
+    are protected verbatim so `" "` vs `""` and `/ /` vs `/  /` cannot be
+    masked.  body_* names/types are normalized to the GalaxyHTTP spelling.
+    """
+    literals: list[str] = []
+    code: list[str] = []
+    for kind, value, _start, _end in _lex(block):
+        if kind in ("comment", "space"):
+            continue
+        if kind in ("string", "regex"):
+            literals.append(value)
+            code.append(f"\x00{len(literals) - 1}\x00")
+        else:
+            code.append(value)
+    normalized = "".join(code)
+    for old, new in (
+        ("body_mime_", "mime_"),
+        ("body_parse_int64", "mime_parse_int64"),
+        ("BodyUint", "AtoiInt64"),
+        ("body_int64_max", "mime_int64_max"),
+        ("parse_body_content_range", "parse_content_range_length"),
+        ("BodyContentRange", "ContentRangeParse"),
+    ):
+        normalized = normalized.replace(old, new)
+    for index, literal in enumerate(literals):
+        normalized = normalized.replace(f"\x00{index}\x00", literal)
+    return normalized
 
 
 def main() -> int:
@@ -178,6 +344,8 @@ def main() -> int:
     require_in(body, "$max_field_container_elements=32", "Log::Stream container limit")
     require_in(body, "$max_total_container_elements=64", "Log::Stream total container limit")
     require_in(body, "type Info: record", "body_meta record")
+    info_block = record_block(body, "Info")
+    require(bool(info_block), "body_meta Info record block not found")
     for field in (
         "schema_version", "body_id", "tx_key", "sensor_id", "uid", "trans_depth", "is_orig",
         "part_seq", "http_version", "method", "uri_raw", "status_code",
@@ -189,7 +357,12 @@ def main() -> int:
         "ack_ts", "encryption", "retention_class", "fuid", "filename",
         "declared_mime", "has_content_length", "final",
     ):
-        require_re(body, rf"(?m)^\s*{field}:", f"body_meta field {field}")
+        require_re(info_block, rf"(?m)^\s*{field}:", f"body_meta Info field {field}")
+    # P1-1 aliases are optional and must live in Info, not StartMeta/Runtime.
+    for field in ("body_len_declared", "declared_len", "body_size_wire", "size_wire"):
+        require_re(info_block,
+                   rf"(?m)^\s*{field}:\s*count\s+&log\s+&optional;",
+                   f"body_meta Info optional field {field}")
     for event in (
         "event http_request(",
         "event http_reply(",
@@ -220,8 +393,8 @@ def main() -> int:
                    "max_completed_bodies", "duplicate body_id %s after final"):
         require_in(body, needle, "P2-5 completed body_id tombstone")
     # P2-6: explicit CL/gap evidence for top-level bodies and multipart leaves.
-    for needle in ("declared_short", "declared_exceeded", "gap_unattributed",
-                   "rt$cl_comparable", "ce_is_passthrough", "cl_is_exact"):
+    for needle in ("declared_short", "gap_unattributed",
+                   "rt$cl_comparable", "ce_is_passthrough"):
         require_in(body, needle, "P2-6 declared/gap evidence")
     # P2-12/P3-11: 206 effective length and response-side data fallback.
     for needle in ("parse_body_content_range", "body_effective_declared_len",
@@ -231,6 +404,69 @@ def main() -> int:
     for needle in ("body_mime_first_token", "body_mime_after_first_token",
                    "body_parse_int64", "body_mime_skip_comments"):
         require_in(body, needle, "P2-3 MIME tokenizer alignment")
+    require_in(body, "local tok = body_mime_first_token(value);",
+               "P2-3 CL branch must use the MIME first token")
+    require_in(body, "local rest = gsub(body_mime_after_first_token(value)",
+               "P2-3 Content-Range must use the MIME remainder")
+    require("parse_body_uint" not in body,
+            "P2-3 old non-MIME CL/CR parser must stay removed")
+    cl_branch = re.search(
+        r'else if \( name == "CONTENT-LENGTH" \).*?'
+        r'else if \( name == "CONTENT-RANGE" \)', body, re.S)
+    require(cl_branch is not None, "P2-3 CONTENT-LENGTH branch not found")
+    require("strip(value)" not in cl_branch.group(0),
+            "P2-3 CL parsing must not fall back to raw strip()")
+    require_in(body, "return e$eff_seen && ! e$cl_last_bad;",
+               "P2-2 comparable includes parsed numeric-prefix CL tokens")
+
+    # P2-3 drift guard: body MIME helpers must stay function-equivalent to
+    # GalaxyHTTP's implementation (comments/whitespace/type names normalized).
+    # Negative self-test: whitespace inside string/regex literals must be
+    # preserved, comments must be removed before literal handling, and braces
+    # inside literals must not affect block extraction.
+    require(normalized_body_impl('{ return ch == " "; }') !=
+            normalized_body_impl('{ return ch == ""; }'),
+            "P2-3 drift guard normalizes inside string literals")
+    require(normalized_body_impl('{ x == / /; }') !=
+            normalized_body_impl('{ x == /  /; }'),
+            "P2-3 drift guard normalizes inside regex literals")
+    require(normalized_body_impl('{ x; } # "comment') ==
+            normalized_body_impl('{ x; }'),
+            "P2-3 drift guard mishandles quotes inside comments")
+    require(normalized_body_impl('{ x = "#"; }') !=
+            normalized_body_impl('{ x = ""; }'),
+            "P2-3 drift guard treats '#' inside strings as a comment")
+    sample_block = function_block(
+        'function x() { local s = "}"; return s; }', "x")
+    require(sample_block == '{ local s = "}"; return s; }',
+            "P2-3 function_block counts braces inside string literals")
+    http = src["http_zeek"]
+    for body_name, http_name in (
+        ("body_mime_is_lws", "mime_is_lws"),
+        ("body_mime_is_tspecial", "mime_is_tspecial"),
+        ("body_mime_is_token_char", "mime_is_token_char"),
+        ("body_mime_skip_comments", "mime_skip_comments"),
+        ("body_mime_skip_lws_comments", "mime_skip_lws_comments"),
+        ("body_mime_first_token", "mime_first_token"),
+        ("body_mime_after_first_token", "mime_after_first_token"),
+        ("body_parse_int64", "mime_parse_int64"),
+        ("parse_body_content_range", "parse_content_range_length"),
+    ):
+        body_impl = normalized_body_impl(function_block(body, body_name))
+        http_impl = normalized_body_impl(function_block(http, http_name))
+        require(bool(body_impl) and bool(http_impl),
+                f"P2-3 tokenizer function missing ({body_name}/{http_name})")
+        require(body_impl == http_impl,
+                f"P2-3 tokenizer drift: {body_name} != {http_name}")
+
+    for body_type, http_type in (("BodyUint", "AtoiInt64"),
+                                 ("BodyContentRange", "ContentRangeParse")):
+        body_def = normalized_body_impl(record_block(body, body_type))
+        http_def = normalized_body_impl(record_block(http, http_type))
+        require(bool(body_def) and bool(http_def),
+                f"P2-3 record type missing ({body_type}/{http_type})")
+        require(body_def == http_def,
+                f"P2-3 record drift: {body_type} != {http_type}")
     require_in(body, "rt$produced_size < rt$declared_len",
                "P2-12 complete comparison uses delivered bytes")
     require_in(body, "sub_bytes(rt$merge_buf, chunk_bytes + 1",

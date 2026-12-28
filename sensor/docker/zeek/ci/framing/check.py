@@ -58,8 +58,12 @@ def main() -> int:
     e = one(ext, "C205CL0", "http_ext row")
     b = one(body, "C205CL0", "body_meta final", final=True)
     require(e.get("resp_body_len_declared") == 0, "205 CL:0 ext declared != 0")
+    require(e.get("resp_body_len_wire") == 0, "205 CL:0 ext wire != 0")
     require(e.get("resp_body_complete") is True, "205 CL:0 ext complete != true")
     require(b.get("body_len_declared") == 0, "205 CL:0 body declared != 0")
+    require(b.get("body_size_wire") == 0 and b.get("size_wire") == 0,
+            "205 CL:0 body wire != 0")
+    require(b.get("has_content_length") is True, "205 CL:0 has_content_length != true")
     require(b.get("body_complete") is True, "205 CL:0 body complete != true")
 
     # 205 CL:5, zero delivered: declared-short on both sides.
@@ -111,6 +115,13 @@ def main() -> int:
     require(b.get("body_complete") is False, "206 invalid body complete != false")
     require("content_range_invalid" in (b.get("warnings") or []),
             "206 invalid body missing content_range_invalid warning")
+    # Framing flag suppresses ext short, while body keeps byte-gap evidence.
+    require("resp_body_declared_short" not in flags(e),
+            "206 invalid ext short unexpectedly set")
+    require("declared_short" in (b.get("warnings") or []),
+            "206 invalid body missing declared_short evidence")
+    require("gap" in (b.get("warnings") or []) and b.get("gap") == 50,
+            "206 invalid body byte-gap evidence missing")
 
     # 100/103 -> 101: final header-name vector only contains 101 headers.
     for uid in ("C100TO101", "C103TO101"):
@@ -129,9 +140,22 @@ def main() -> int:
     require(not any("X-EARLY" in n for n in header_names(row)),
             "C100TO200: X-EARLY leaked into final row")
 
-    # P3-11: missing http_content_type still yields a body.
+    # P3-11: missing http_content_type + no CL still yields a body.
+    e = one(ext, "CNOCT200", "http_ext row")
+    require("resp_body_len_declared" not in e,
+            "CNOCT200: ext declared unexpectedly present")
+    require("resp_body_close_delimited" in flags(e),
+            "CNOCT200: ext close_delimited missing")
+    # No CL/CR: *_len_wire keeps its documented delivered-length fallback.
+    require(e.get("resp_body_len_wire") == 100,
+            "CNOCT200: ext wire fallback != 100")
     b = one(body, "CNOCT200", "body_meta final", final=True)
     require(b.get("body_complete") is True, "CNOCT200: body complete != true")
+    require(b.get("has_content_length") is False,
+            "CNOCT200: has_content_length != false")
+    require("body_len_declared" not in b and "declared_len" not in b and
+            "body_size_wire" not in b and "size_wire" not in b,
+            "CNOCT200: declared/wire unexpectedly present")
     require("deferred_start" in (b.get("warnings") or []),
             "CNOCT200: missing deferred_start warning")
 
@@ -183,6 +207,8 @@ def main() -> int:
     b = one(body, "C206TABCR", "body_meta final", final=True)
     require("resp_body_framing_unverified" in flags(e),
             "C206TABCR: ext framing_unverified missing")
+    require("resp_body_declared_short" not in flags(e),
+            "C206TABCR: ext short unexpectedly set")
     require(e.get("resp_body_complete") is False,
             "C206TABCR: ext complete != false")
     require(b.get("body_complete") is False,
@@ -220,20 +246,222 @@ def main() -> int:
         require("resp_content_range_ambiguous" not in flags(e),
                 f"{uid}: unexpected ambiguous flag")
 
-    # Token-less CL: absent from L1/ext; body sees no declared length.
+    # Token-less CL: absent from L1/ext/body declared+wire; has=true.
     row = one(http, "C200COMMENTCL", "http.log row")
     require("content_length_resp" not in row,
             "C200COMMENTCL: L1 raw CL unexpectedly present")
     e = one(ext, "C200COMMENTCL", "http_ext row")
     require("resp_body_len_declared" not in e,
             "C200COMMENTCL: ext declared unexpectedly present")
+    require("resp_body_len_wire" not in e,
+            "C200COMMENTCL: ext wire unexpectedly present")
+    require("resp_body_close_delimited" in flags(e),
+            "C200COMMENTCL: ext close_delimited missing")
     b = one(body, "C200COMMENTCL", "body_meta final", final=True)
-    require(b.get("body_len_declared") == 0,
-            "C200COMMENTCL: body declared != 0")
+    require("body_len_declared" not in b and "declared_len" not in b,
+            "C200COMMENTCL: body declared unexpectedly present")
+    require("body_size_wire" not in b and "size_wire" not in b,
+            "C200COMMENTCL: body wire unexpectedly present")
     require(b.get("has_content_length") is True,
             "C200COMMENTCL: has_content_length != true")
     require(b.get("body_complete") is True,
             "C200COMMENTCL: body complete != true")
+
+    # P2-1: comment-prefixed exact token is comparable; short body is flagged.
+    row = one(http, "C200COMMENTSHORT", "http.log row")
+    e = one(ext, "C200COMMENTSHORT", "http_ext row")
+    b = one(body, "C200COMMENTSHORT", "body_meta final", final=True)
+    require(row.get("content_length_resp") == 100,
+            "C200COMMENTSHORT: L1 raw CL != 100")
+    require(e.get("resp_body_len_declared") == 100,
+            "C200COMMENTSHORT: ext declared != 100")
+    require("resp_body_declared_short" in flags(e),
+            "C200COMMENTSHORT: ext declared_short missing")
+    require(e.get("resp_body_complete") is False,
+            "C200COMMENTSHORT: ext complete != false")
+    require(b.get("body_len_declared") == 100,
+            "C200COMMENTSHORT: body declared != 100")
+    require(b.get("body_complete") is False,
+            "C200COMMENTSHORT: body complete != false")
+    require(b.get("gap") == 50,
+            f"C200COMMENTSHORT: body gap {b.get('gap')} != 50")
+    require("declared_short" in (b.get("warnings") or []),
+            "C200COMMENTSHORT: body declared_short missing")
+
+    # P2-2: numeric-prefix token short body must also be declared-short.
+    row = one(http, "C200TOKENSHORT", "http.log row")
+    e = one(ext, "C200TOKENSHORT", "http_ext row")
+    b = one(body, "C200TOKENSHORT", "body_meta final", final=True)
+    require(row.get("content_length_resp") == 1000,
+            "C200TOKENSHORT: L1 raw CL != 1000")
+    require(e.get("resp_body_len_declared") == 1000,
+            "C200TOKENSHORT: ext declared != 1000")
+    require("resp_body_declared_short" in flags(e),
+            "C200TOKENSHORT: ext declared_short missing")
+    require(e.get("resp_body_complete") is False,
+            "C200TOKENSHORT: ext complete != false")
+    require(b.get("body_len_declared") == 1000,
+            "C200TOKENSHORT: body declared != 1000")
+    require(b.get("body_complete") is False,
+            "C200TOKENSHORT: body complete != false")
+    require(b.get("gap") == 600,
+            f"C200TOKENSHORT: body gap {b.get('gap')} != 600")
+    require("declared_short" in (b.get("warnings") or []),
+            "C200TOKENSHORT: body declared_short missing")
+
+    # Over-delivery and CL:0/-0 + non-empty body align with http_ext.
+    for uid, declared in (("C200OVERDELIVERY", 100),
+                          ("C200CL0BODY", 0),
+                          ("C200NEGZEROBODY", 0)):
+        e = one(ext, uid, "http_ext row")
+        b = one(body, uid, "body_meta final", final=True)
+        require(e.get("resp_body_len_declared") == declared,
+                f"{uid}: ext declared {e.get('resp_body_len_declared')} != {declared}")
+        require(b.get("body_len_declared") == declared,
+                f"{uid}: body declared {b.get('body_len_declared')} != {declared}")
+        require("resp_body_declared_short" not in flags(e),
+                f"{uid}: unexpected ext declared_short")
+        require(e.get("resp_body_complete") is True,
+                f"{uid}: ext complete != true")
+        require(b.get("body_complete") is True,
+                f"{uid}: body complete != true")
+        require("declared_short" not in (b.get("warnings") or []),
+                f"{uid}: unexpected body declared_short")
+        require("declared_exceeded" not in (b.get("warnings") or []),
+                f"{uid}: unexpected body declared_exceeded")
+
+    for uid in ("C200DECIMALCL", "C200DASHCL"):
+        e = one(ext, uid, "http_ext row")
+        b = one(body, uid, "body_meta final", final=True)
+        require(e.get("resp_body_len_declared") == 1000,
+                f"{uid}: ext declared != 1000")
+        require(b.get("body_len_declared") == 1000,
+                f"{uid}: body declared != 1000")
+        require(e.get("resp_body_complete") is True,
+                f"{uid}: ext complete != true")
+        require(b.get("body_complete") is True,
+                f"{uid}: body complete != true")
+
+    # P2-2: tokenless duplicate/valid-range orders and MIME token edge cases.
+    for uid, declared in (("C200CLTHENCOMMENT", 100),
+                          ("C200COMMACL", 1000),
+                          ("C200QUOTEDCL", 1000),
+                          ("C200NESTEDCL", 1000),
+                          ("C200ESCAPEDCL", 1000)):
+        e = one(ext, uid, "http_ext row")
+        b = one(body, uid, "body_meta final", final=True)
+        require(e.get("resp_body_len_declared") == declared,
+                f"{uid}: ext declared {e.get('resp_body_len_declared')} != {declared}")
+        require(b.get("body_len_declared") == declared,
+                f"{uid}: body declared {b.get('body_len_declared')} != {declared}")
+        require(b.get("has_content_length") is True,
+                f"{uid}: has_content_length != true")
+        require(e.get("resp_body_complete") is True,
+                f"{uid}: ext complete != true")
+        require(b.get("body_complete") is True,
+                f"{uid}: body complete != true")
+
+    # Positive wire/alias assertions (P2-2).
+    e = one(ext, "C200CLTHENCOMMENT", "http_ext row")
+    b = one(body, "C200CLTHENCOMMENT", "body_meta final", final=True)
+    require(e.get("resp_body_len_wire") == 100,
+            "C200CLTHENCOMMENT: ext wire != 100")
+    require(b.get("body_size_wire") == 100 and b.get("size_wire") == 100,
+            "C200CLTHENCOMMENT: body wire alias != 100")
+    require(b.get("declared_len") == b.get("body_len_declared") == 100,
+            "C200CLTHENCOMMENT: declared alias mismatch")
+
+    for uid in ("C206CRTHENCOMMENT", "C206COMMENTTHENCR"):
+        e = one(ext, uid, "http_ext row")
+        b = one(body, uid, "body_meta final", final=True)
+        require(e.get("resp_body_len_declared") == 200,
+                f"{uid}: ext declared != 200")
+        require(b.get("body_len_declared") == 200,
+                f"{uid}: body declared != 200")
+        require(b.get("has_content_length") is True,
+                f"{uid}: has_content_length != true")
+        require(b.get("body_size_wire") == 200 and b.get("size_wire") == 200,
+                f"{uid}: body wire != 200")
+        require(e.get("resp_body_complete") is True,
+                f"{uid}: ext complete != true")
+        require(b.get("body_complete") is True,
+                f"{uid}: body complete != true")
+        require("resp_content_range_ambiguous" not in flags(e),
+                f"{uid}: unexpected ambiguous flag")
+        require("content_range_ambiguous" not in (b.get("warnings") or []),
+                f"{uid}: unexpected body ambiguous warning")
+
+    # Unclosed comment has no token: same absent-declared semantics.
+    row = one(http, "C200UNCLOSEDCL", "http.log row")
+    e = one(ext, "C200UNCLOSEDCL", "http_ext row")
+    b = one(body, "C200UNCLOSEDCL", "body_meta final", final=True)
+    require("content_length_resp" not in row,
+            "C200UNCLOSEDCL: L1 raw CL unexpectedly present")
+    require("resp_body_len_declared" not in e and "resp_body_len_wire" not in e,
+            "C200UNCLOSEDCL: ext declared/wire unexpectedly present")
+    require("body_len_declared" not in b and "body_size_wire" not in b and
+            "size_wire" not in b,
+            "C200UNCLOSEDCL: body declared/wire unexpectedly present")
+    require(b.get("has_content_length") is True,
+            "C200UNCLOSEDCL: has_content_length != true")
+    require(b.get("body_complete") is True,
+            "C200UNCLOSEDCL: body complete != true")
+
+    # int64 overflow: CL token -> 0; CR range overflow -> invalid/no declared.
+    e = one(ext, "C200OVERFLOWCL", "http_ext row")
+    b = one(body, "C200OVERFLOWCL", "body_meta final", final=True)
+    require(e.get("resp_body_len_declared") == 0,
+            "C200OVERFLOWCL: ext declared != 0")
+    require(b.get("body_len_declared") == 0,
+            "C200OVERFLOWCL: body declared != 0")
+    require(b.get("has_content_length") is True,
+            "C200OVERFLOWCL: has_content_length != true")
+    require(e.get("resp_body_complete") is True,
+            "C200OVERFLOWCL: ext complete != true")
+    require(b.get("body_complete") is True,
+            "C200OVERFLOWCL: body complete != true")
+
+    e = one(ext, "C206OVERRANGECR", "http_ext row")
+    b = one(body, "C206OVERRANGECR", "body_meta final", final=True)
+    require("resp_body_len_declared" not in e and "resp_body_len_wire" not in e,
+            "C206OVERRANGECR: ext declared/wire unexpectedly present")
+    require("resp_body_framing_unverified" in flags(e),
+            "C206OVERRANGECR: ext framing_unverified missing")
+    require("resp_body_declared_short" not in flags(e),
+            "C206OVERRANGECR: ext short unexpectedly set")
+    require(e.get("resp_body_complete") is False,
+            "C206OVERRANGECR: ext complete != false")
+    require("body_len_declared" not in b and "body_size_wire" not in b and
+            "size_wire" not in b,
+            "C206OVERRANGECR: body declared/wire unexpectedly present")
+    require(b.get("body_complete") is False,
+            "C206OVERRANGECR: body complete != false")
+    require("content_range_invalid" in (b.get("warnings") or []),
+            "C206OVERRANGECR: body content_range_invalid missing")
+
+    # Negative instance: range length usable, framing conservative-invalid.
+    e = one(ext, "C206NEGINSTANCE", "http_ext row")
+    b = one(body, "C206NEGINSTANCE", "body_meta final", final=True)
+    require(e.get("resp_body_len_declared") == 200,
+            "C206NEGINSTANCE: ext declared != 200")
+    require(b.get("body_len_declared") == 200,
+            "C206NEGINSTANCE: body declared != 200")
+    require(b.get("has_content_length") is False,
+            "C206NEGINSTANCE: has_content_length != false")
+    require("resp_body_framing_unverified" in flags(e),
+            "C206NEGINSTANCE: ext framing_unverified missing")
+    require("resp_body_declared_short" not in flags(e),
+            "C206NEGINSTANCE: ext short unexpectedly set")
+    require(e.get("resp_body_complete") is False,
+            "C206NEGINSTANCE: ext complete != false")
+    require(b.get("body_complete") is False,
+            "C206NEGINSTANCE: body complete != false")
+    require("content_range_invalid" in (b.get("warnings") or []),
+            "C206NEGINSTANCE: body content_range_invalid missing")
+
+    for row in body:
+        require(row.get("schema_version") == "galaxy-body-m1",
+                f"{row.get('uid')}: body_meta schema_version != galaxy-body-m1")
 
     print("framing fixture: OK")
     return 0
