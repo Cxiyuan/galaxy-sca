@@ -19,6 +19,8 @@ on:
       - ".qa/job-status.py"
       - ".qa/golangci.yml"
       - ".qa/golangci-errcheck.yml"
+      - ".github/workflows/qa-uploader-s3.yml"
+      - ".qa/uploader-s3-smoke.sh"
   pull_request:
     paths:
       - "sensor/console/**"
@@ -36,6 +38,8 @@ on:
       - ".qa/job-status.py"
       - ".qa/golangci.yml"
       - ".qa/golangci-errcheck.yml"
+      - ".github/workflows/qa-uploader-s3.yml"
+      - ".qa/uploader-s3-smoke.sh"
   workflow_dispatch:
 
 permissions:

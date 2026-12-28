@@ -35,6 +35,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -291,6 +292,18 @@ func integrationManifest(t *testing.T, ctx context.Context, client *S3Client, me
 	return manifest
 }
 
+func integrationRequireManifestMissing(t *testing.T, ctx context.Context, client *S3Client, meta BodyStart) {
+	t.Helper()
+	_, err := client.GetObject(ctx, manifestPrefix+meta.BodyID+".json", 64<<10)
+	if err == nil {
+		t.Fatalf("manifest for %s unexpectedly exists", meta.BodyID)
+	}
+	var s3err *S3Error
+	if !errors.As(err, &s3err) || s3err.StatusCode != http.StatusNotFound {
+		t.Fatalf("manifest read error = %v, want 404", err)
+	}
+}
+
 func requireIntegrationStored(t *testing.T, res UploadResult) {
 	t.Helper()
 	if res.Status != AckStatusStored {
@@ -440,10 +453,44 @@ type integrationFaultTransport struct {
 	failPutReset    int
 	failHeadTimeout int
 	dropComplete    bool
+	part503         map[string]int
+	partReset       map[string]int
+	partAlways503   map[string]bool
+	failManifest503 int
+	abortCalls      int
 }
 
 func (f *integrationFaultTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	f.mu.Lock()
+
+	partNumber := req.URL.Query().Get("partNumber")
+	if req.Method == http.MethodPut && partNumber != "" {
+		if f.partAlways503[partNumber] {
+			f.mu.Unlock()
+			return integrationS3ErrorResponse(req, http.StatusServiceUnavailable, "SlowDown"), nil
+		}
+		if f.part503[partNumber] > 0 {
+			f.part503[partNumber]--
+			f.mu.Unlock()
+			return integrationS3ErrorResponse(req, http.StatusServiceUnavailable, "SlowDown"), nil
+		}
+		if f.partReset[partNumber] > 0 {
+			f.partReset[partNumber]--
+			f.mu.Unlock()
+			return nil, io.ErrUnexpectedEOF
+		}
+	}
+	if req.Method == http.MethodDelete && req.URL.Query().Get("uploadId") != "" {
+		f.abortCalls++
+		f.mu.Unlock()
+		return f.base.RoundTrip(req)
+	}
+	if req.Method == http.MethodPut && strings.Contains(req.URL.Path, "/v1/manifests/") && f.failManifest503 > 0 {
+		f.failManifest503--
+		f.mu.Unlock()
+		return integrationS3ErrorResponse(req, http.StatusServiceUnavailable, "SlowDown"), nil
+	}
+
 	switch {
 	case req.Method == http.MethodHead && f.failHead503 > 0:
 		f.failHead503--
@@ -476,6 +523,30 @@ func (f *integrationFaultTransport) pendingFaults() (head503, putReset, headTime
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.failHead503, f.failPutReset, f.failHeadTimeout
+}
+
+func (f *integrationFaultTransport) pendingPartFaults() (part503, partReset int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, count := range f.part503 {
+		part503 += count
+	}
+	for _, count := range f.partReset {
+		partReset += count
+	}
+	return part503, partReset
+}
+
+func (f *integrationFaultTransport) abortCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.abortCalls
+}
+
+func (f *integrationFaultTransport) pendingManifestFaults() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failManifest503
 }
 
 func integrationS3ErrorResponse(req *http.Request, status int, code string) *http.Response {
@@ -539,6 +610,132 @@ func TestMinIOIntegrationRetries(t *testing.T) {
 	integrationVerifyObject(t, ctx, timeoutClient, timeoutKey, payload)
 	if _, _, headTimeout := timeoutFault.pendingFaults(); headTimeout != 0 {
 		t.Fatalf("unconsumed timeout fault: %d", headTimeout)
+	}
+}
+
+func TestMinIOIntegrationMultipartPartRetry(t *testing.T) {
+	env := loadIntegrationEnv(t)
+	ctx := integrationContext(t)
+
+	payload := integrationPayload(17 << 20)
+	meta := integrationMeta(t, len(payload))
+	key := integrationKey(t, meta)
+	fault := &integrationFaultTransport{
+		base:    newIntegrationTransport(t, env),
+		part503: map[string]int{"1": 1},
+	}
+	client := newIntegrationS3Client(t, env, fault)
+	sess := newBodySession(meta, key, client, SessionConfig{
+		PartSize:       8 << 20,
+		MaxBodyBytes:   32 << 20,
+		RetentionClass: "integration",
+	})
+	if err := sess.Write(ctx, 0, payload); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	requireIntegrationStored(t, sess.Finish(ctx, integrationEnd(payload)))
+	integrationVerifyObject(t, ctx, client, key, payload)
+	if part503, partReset := fault.pendingPartFaults(); part503 != 0 || partReset != 0 {
+		t.Fatalf("unconsumed part faults: 503=%d reset=%d", part503, partReset)
+	}
+}
+
+func TestMinIOIntegrationMultipartAbort(t *testing.T) {
+	env := loadIntegrationEnv(t)
+	ctx := integrationContext(t)
+
+	payload := integrationPayload(9 << 20)
+	meta := integrationMeta(t, len(payload))
+	key := integrationKey(t, meta)
+	fault := &integrationFaultTransport{
+		base:          newIntegrationTransport(t, env),
+		partAlways503: map[string]bool{"2": true},
+	}
+	client := newIntegrationS3Client(t, env, fault)
+	sess := newBodySession(meta, key, client, SessionConfig{
+		PartSize:       8 << 20,
+		MaxBodyBytes:   32 << 20,
+		RetentionClass: "integration",
+	})
+	if err := sess.Write(ctx, 0, payload); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	res := sess.Finish(ctx, integrationEnd(payload))
+	if res.Status != AckStatusFailed || !res.Retryable {
+		t.Fatalf("status/retryable = %q/%v, error = %q", res.Status, res.Retryable, res.Error)
+	}
+	if !strings.Contains(res.Error, "upload_final_part_failed") {
+		t.Fatalf("error = %q, want upload_final_part_failed", res.Error)
+	}
+	if fault.abortCount() == 0 {
+		t.Fatal("AbortMultipartUpload was not called")
+	}
+	info, err := client.HeadObject(ctx, key)
+	if err != nil {
+		t.Fatalf("HeadObject: %v", err)
+	}
+	if info.Exists {
+		t.Fatalf("aborted multipart left object %s", key)
+	}
+	integrationRequireManifestMissing(t, ctx, client, meta)
+}
+
+func TestMinIOIntegrationManifestFailureReplay(t *testing.T) {
+	env := loadIntegrationEnv(t)
+	ctx := integrationContext(t)
+
+	payload := integrationPayload(128 << 10)
+	meta := integrationMeta(t, len(payload))
+	key := integrationKey(t, meta)
+	fault := &integrationFaultTransport{
+		base:            newIntegrationTransport(t, env),
+		failManifest503: 5,
+	}
+	client := newIntegrationS3Client(t, env, fault)
+	sess := newBodySession(meta, key, client, SessionConfig{
+		PartSize:       8 << 20,
+		MaxBodyBytes:   32 << 20,
+		RetentionClass: "integration",
+	})
+	if err := sess.Write(ctx, 0, payload); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	res := sess.Finish(ctx, integrationEnd(payload))
+	if res.Status != AckStatusFailed || !res.Retryable {
+		t.Fatalf("status/retryable = %q/%v, error = %q", res.Status, res.Retryable, res.Error)
+	}
+	if !strings.Contains(res.Error, "meta_sidecar_failed") {
+		t.Fatalf("error = %q, want meta_sidecar_failed", res.Error)
+	}
+	if fault.pendingManifestFaults() != 0 {
+		t.Fatalf("unconsumed manifest faults: %d", fault.pendingManifestFaults())
+	}
+	info, err := client.HeadObject(ctx, key)
+	if err != nil {
+		t.Fatalf("HeadObject: %v", err)
+	}
+	if !info.Exists {
+		t.Fatal("body object should exist even though the manifest write failed")
+	}
+	integrationRequireManifestMissing(t, ctx, client, meta)
+
+	cleanClient := newIntegrationS3Client(t, env, newIntegrationTransport(t, env))
+	replay := newBodySession(meta, key, cleanClient, SessionConfig{
+		PartSize:       8 << 20,
+		MaxBodyBytes:   32 << 20,
+		RetentionClass: "integration",
+	})
+	if err := replay.Write(ctx, 0, payload); err != nil {
+		t.Fatalf("replay Write: %v", err)
+	}
+	replayRes := replay.Finish(ctx, integrationEnd(payload))
+	requireIntegrationStored(t, replayRes)
+	if !integrationHasWarning(replayRes.Warnings, "idempotent_replay") {
+		t.Fatalf("replay warnings = %v, want idempotent_replay", replayRes.Warnings)
+	}
+	finalManifest := integrationManifest(t, ctx, cleanClient, meta)
+	if !finalManifest.Final || finalManifest.Status != AckStatusStored {
+		t.Fatalf("final manifest final/status = %v/%q", finalManifest.Final, finalManifest.Status)
 	}
 }
 
