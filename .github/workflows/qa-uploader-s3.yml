@@ -1,11 +1,6 @@
 name: qa-uploader-s3
 
 on:
-  push:
-    branches: [qa/p2-8-minio-gate]
-    paths:
-      - ".github/workflows/qa-uploader-s3.yml"
-      - ".qa/uploader-s3-smoke.sh"
   workflow_call:
     inputs:
       source_ref:
@@ -37,7 +32,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref != '' && inputs.source_ref || (github.event_name == 'push' && 'feat/p2-8-integration-harness' || github.ref) }}
+          ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.ref }}
           path: source
 
       - name: Set up Go
