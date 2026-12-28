@@ -160,8 +160,8 @@ func (m *Manager) Check(ctx context.Context) error {
 	if len(m.compose) == 0 {
 		return errors.New("runtime: compose rendering produced no output")
 	}
-	if _, err := os.Stat(m.cfg.Engines.BodyUploader.EnvFile); err != nil {
-		return fmt.Errorf("runtime: body uploader env file %s: %w", m.cfg.Engines.BodyUploader.EnvFile, err)
+	if err := m.checkUploaderEnvFile(); err != nil {
+		return err
 	}
 
 	if _, err := m.runner.Run(ctx, composeBinary, "--version"); err != nil {
@@ -198,6 +198,9 @@ func (m *Manager) Up(ctx context.Context) error {
 	if err := m.check(); err != nil {
 		return err
 	}
+	if err := m.checkUploaderEnvFile(); err != nil {
+		return err
+	}
 	if err := m.WriteCompose(); err != nil {
 		return err
 	}
@@ -215,6 +218,9 @@ func (m *Manager) Up(ctx context.Context) error {
 // an existing file is left untouched.
 func (m *Manager) Restart(ctx context.Context) error {
 	if err := m.check(); err != nil {
+		return err
+	}
+	if err := m.checkUploaderEnvFile(); err != nil {
 		return err
 	}
 	if err := m.ensureComposeFile(); err != nil {
@@ -359,6 +365,17 @@ func (m *Manager) ensureComposeFile() error {
 	}
 
 	return m.WriteCompose()
+}
+
+func (m *Manager) checkUploaderEnvFile() error {
+	if err := m.checkConfig(); err != nil {
+		return err
+	}
+	path := m.cfg.Engines.BodyUploader.EnvFile
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("runtime: body uploader env file %s: %w", path, err)
+	}
+	return nil
 }
 
 func (m *Manager) check() error {

@@ -127,7 +127,7 @@ services:
       body-sock-init:
         condition: "service_completed_successfully"
       body-uploader:
-        condition: "service_started"
+        condition: "service_healthy"
 
   suricata:
     image: {{q .SuricataImage}}
@@ -195,6 +195,12 @@ services:
     stop_grace_period: "20s"
     volumes:
       - {{q .BodySockMount}}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/galaxy-body-uploader", "--version"]
+      interval: "10s"
+      timeout: "3s"
+      retries: 3
+      start_period: "5s"
     depends_on:
       body-sock-init:
         condition: "service_completed_successfully"

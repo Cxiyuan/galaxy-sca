@@ -192,6 +192,40 @@ func TestCheckRequiresUploaderEnvFile(t *testing.T) {
 	}
 }
 
+func TestUpRequiresUploaderEnvFile(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.Remove(cfg.Engines.BodyUploader.EnvFile); err != nil {
+		t.Fatalf("remove env file: %v", err)
+	}
+	runner := &fakeRunner{}
+	manager := New(cfg, runner)
+
+	err := manager.Up(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "body uploader env file") {
+		t.Fatalf("Up error = %v, want missing body uploader env file", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("commands = %d, want 0 before compose up", len(runner.calls))
+	}
+}
+
+func TestRestartRequiresUploaderEnvFile(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.Remove(cfg.Engines.BodyUploader.EnvFile); err != nil {
+		t.Fatalf("remove env file: %v", err)
+	}
+	runner := &fakeRunner{}
+	manager := New(cfg, runner)
+
+	err := manager.Restart(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "body uploader env file") {
+		t.Fatalf("Restart error = %v, want missing body uploader env file", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("commands = %d, want 0 before compose restart", len(runner.calls))
+	}
+}
+
 func TestCheckDockerUnavailable(t *testing.T) {
 	cfg := testConfig(t)
 	sentinel := errors.New("exec: docker: executable file not found in $PATH")

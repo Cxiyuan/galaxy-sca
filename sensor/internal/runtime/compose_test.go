@@ -92,9 +92,10 @@ func TestRenderComposeContract(t *testing.T) {
 		`"/var/lib/galaxy-sca/run/suricata:/var/run/suricata"`,
 		`"suricata-rules:/rules"`,
 		`condition: "service_completed_successfully"`,
-		`condition: "service_started"`,
+		`condition: "service_healthy"`,
 		`test: ["CMD", "/usr/local/bin/zeek-healthcheck.sh"]`,
 		`test: ["CMD-SHELL", "suricatasc -c uptime || suricatasc -c dump-counters"]`,
+		`test: ["CMD", "/usr/local/bin/galaxy-body-uploader", "--version"]`,
 		`name: "galaxy-sca-suricata-rules"`,
 		`name: "galaxy-sca-body-sock"`,
 	}
