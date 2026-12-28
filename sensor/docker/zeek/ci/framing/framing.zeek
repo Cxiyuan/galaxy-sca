@@ -21,6 +21,8 @@ function fx_conn(uid: string): connection
 	c$start_time = network_time();
 	c$duration = 0secs;
 	c$history = "";
+	c$orig$state = TCP_ESTABLISHED;
+	c$resp$state = TCP_ESTABLISHED;
 	c$conn = Conn::Info($ts=c$start_time, $uid=uid, $id=c$id, $proto=tcp);
 	return c;
 	}
