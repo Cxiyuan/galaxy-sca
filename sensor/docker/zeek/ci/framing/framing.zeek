@@ -1,0 +1,182 @@
+##! Zeek HTTP framing regression fixture (205/206/101/Content-Range).
+##!
+##! This drives the production site scripts directly through Zeek's HTTP
+##! events; it does not need a pcap or an uploader socket.  It is executed by
+##! sensor/docker/zeek/ci/framing/run.sh inside the CI image.
+
+@load sensor
+
+# Deterministic identities; the deployment normally injects GALAXY_SENSOR_ID.
+redef GalaxyHTTP::sensor_id = "framing-ci";
+redef GalaxyBody::sensor_id = "framing-ci";
+
+function fx_conn(uid: string): connection
+	{
+	local c: connection;
+	c$uid = uid;
+	c$id = [$orig_h=192.0.2.10, $orig_p=40000/tcp,
+	        $resp_h=192.0.2.20, $resp_p=80/tcp];
+	return c;
+	}
+
+function fx_fill(n: count): string
+	{
+	local s = "";
+	while ( |s| < n )
+		s += "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+	return sub_bytes(s, 0, n);
+	}
+
+function fx_hdr(c: connection, is_orig: bool, name: string, value: string)
+	{
+	event http_header(c, is_orig, name, name, value);
+	}
+
+function fx_request(c: connection)
+	{
+	event http_request(c, "GET", "/framing", "/framing", "1.1");
+	}
+
+function fx_response(c: connection, code: count, reason: string)
+	{
+	event http_reply(c, "1.1", code, reason);
+	event http_begin_entity(c, F);
+	}
+
+function fx_content_type(c: connection, main: string, sub: string)
+	{
+	event http_content_type(c, F, main, sub);
+	}
+
+function fx_body(c: connection, data: string, body_len: count,
+              interrupted: bool, gap: count)
+	{
+	if ( |data| > 0 )
+		event http_entity_data(c, F, |data|, data);
+	event http_end_entity(c, F);
+	local stat = http_message_stat($start=network_time(),
+	                               $interrupted=interrupted,
+	                               $finish_msg="framing fixture",
+	                               $body_length=body_len,
+	                               $content_gap_length=gap,
+	                               $header_length=0);
+	event http_message_done(c, F, stat);
+	}
+
+event zeek_init() &priority=-100
+	{
+	# 205 CL:0: intentionally a zero-byte body object (P3-12).
+	local c = fx_conn("C205CL0");
+	fx_request(c);
+	fx_response(c, 205, "Reset Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "0");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, "", 0, F, 0);
+	event connection_state_remove(c);
+
+	# 205 CL:5, clean FIN, zero bytes delivered: declared-short.
+	c = fx_conn("C205CL5");
+	fx_request(c);
+	fx_response(c, 205, "Reset Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "5");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, "", 0, F, 0);
+	event connection_state_remove(c);
+
+	# 206 CL:100 + Content-Range 0-199/1000, 200 bytes delivered.
+	c = fx_conn("C206CL100R200");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	# 206 CL == range (200), 200 bytes delivered.
+	c = fx_conn("C206CLEQR200");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "200");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(200), 200, F, 0);
+	event connection_state_remove(c);
+
+	# 206 no CL + Content-Range 0-199/1000, only 100 bytes delivered.
+	c = fx_conn("C206NOCLSHORT");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes 0-199/1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+
+	# 206 invalid Content-Range ("bytes */1000"), CL:100, 50 bytes.
+	c = fx_conn("C206INVALID");
+	fx_request(c);
+	fx_response(c, 206, "Partial Content");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100");
+	fx_hdr(c, F, "CONTENT-RANGE", "bytes */1000");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, fx_fill(50), 50, F, 0);
+	event connection_state_remove(c);
+
+	# 100 -> 101: only the 101 header names may remain.
+	c = fx_conn("C100TO101");
+	fx_request(c);
+	fx_response(c, 100, "Continue");
+	fx_hdr(c, F, "X-EARLY", "1");
+	fx_content_type(c, "application", "octet-stream");
+	event http_end_entity(c, F);
+	fx_response(c, 101, "Switching Protocols");
+	fx_hdr(c, F, "UPGRADE", "websocket");
+	fx_hdr(c, F, "SEC-WEBSOCKET-ACCEPT", "fixture");
+	fx_content_type(c, "application", "octet-stream");
+	event http_end_entity(c, F);
+	event connection_state_remove(c);
+
+	# 103 -> 101.
+	c = fx_conn("C103TO101");
+	fx_request(c);
+	fx_response(c, 103, "Early Hints");
+	fx_hdr(c, F, "X-EARLY", "1");
+	fx_content_type(c, "application", "octet-stream");
+	event http_end_entity(c, F);
+	fx_response(c, 101, "Switching Protocols");
+	fx_hdr(c, F, "UPGRADE", "websocket");
+	fx_content_type(c, "application", "octet-stream");
+	event http_end_entity(c, F);
+	event connection_state_remove(c);
+
+	# Lone 101 keeps its own header names.
+	c = fx_conn("C101ONLY");
+	fx_request(c);
+	fx_response(c, 101, "Switching Protocols");
+	fx_hdr(c, F, "UPGRADE", "websocket");
+	fx_hdr(c, F, "SEC-WEBSOCKET-ACCEPT", "fixture");
+	fx_content_type(c, "application", "octet-stream");
+	event http_end_entity(c, F);
+	event connection_state_remove(c);
+
+	# 100 -> 200: early hints must not leak into the final 200 row.
+	c = fx_conn("C100TO200");
+	fx_request(c);
+	fx_response(c, 100, "Continue");
+	fx_hdr(c, F, "X-EARLY", "1");
+	fx_content_type(c, "application", "octet-stream");
+	event http_end_entity(c, F);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "5");
+	fx_content_type(c, "application", "octet-stream");
+	fx_body(c, "hello", 5, F, 0);
+	event connection_state_remove(c);
+
+	# P3-11: http_content_type is missing; body must start on entity data.
+	c = fx_conn("CNOCT200");
+	fx_request(c);
+	fx_response(c, 200, "OK");
+	fx_hdr(c, F, "CONTENT-LENGTH", "100");
+	fx_body(c, fx_fill(100), 100, F, 0);
+	event connection_state_remove(c);
+	}

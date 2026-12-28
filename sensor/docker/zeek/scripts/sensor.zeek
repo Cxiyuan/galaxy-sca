@@ -31,9 +31,10 @@
 @load policy/protocols/http/header-names
 redef HTTP::log_server_header_names = T;
 
-# 100/103 的 server_header_names 清理需要 header-names 已声明该字段，因此
-# 必须在 header-names 之后加载；galaxy-http 仍保持在其之前，以固定 L1 字段
-# 列序。不要把这部分逻辑挪回 galaxy-http.zeek（会变成“先使用后声明”）。
+# 每个响应的 server_header_names 清理（含 100/103/101）需要 header-names 已
+# 声明该字段，因此必须在 header-names 之后加载；galaxy-http 仍保持在其之前，
+# 以固定 L1 字段列序。不要把这部分逻辑挪回 galaxy-http.zeek（会变成“先使用
+# 后声明”）。
 @load ./galaxy-http-1xx
 
 @load policy/frameworks/files/hash-all-files

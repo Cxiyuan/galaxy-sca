@@ -77,6 +77,9 @@ export {
 		# size_wire/sha256/complete are deprecated but retained for older rows.
 		body_len_declared: count &log;
 		declared_len: count &log;   # deprecated alias of body_len_declared
+		# P2-12: body_len_declared is the analyzer-effective 206 length
+		# (max(CL, range_length) or range-only).  has_content_length below
+		# still reflects CL header presence.
 		body_size_decoded: count &log;
 		size_decoded: count &log;   # deprecated alias of body_size_decoded
 		body_size_wire: count &log &optional;
@@ -210,6 +213,9 @@ type Runtime: record {
 	## unchanged (no CE/identity/br) and whose CL was an exact decimal.
 	cl_comparable: bool &default=F;
 	declared_len: count &default=0;
+	## P2-12: malformed/unsupported 206 Content-Range.  Keeps framing
+	## unverified even if the delivered bytes match the CL.
+	range_invalid: bool &default=F;
 	merge_buf: string &default="";
 	started_ts: time;
 	done_ts: time &optional;
@@ -221,6 +227,20 @@ type Runtime: record {
 type CompletedMark: record {
 	id: string;
 	expires: time;
+};
+
+## P2-12: 206 effective declared length.  Content-Range parsing mirrors the
+## HTTP-side calculation: range_length = last-first+1; effective length is
+## max(CL, range_length) when CL is positive, otherwise range_length.
+type BodyUint: record {
+	ok: bool &default=F;
+	value: count &default=0;
+};
+
+type BodyContentRange: record {
+	valid: bool &default=F;
+	invalid: bool &default=F;
+	length: count &default=0;
 };
 
 type Entity: record {
@@ -237,6 +257,11 @@ type Entity: record {
 	## token prefixes such as "1000junk"; those keep the analyzer's CL but are
 	## not safe for the explicit short-body comparison (P2-6).
 	cl_exact: bool &default=F;
+	## P2-12: 206 Content-Range evidence (response only).
+	cr_seen: bool &default=F;
+	cr_valid: bool &default=F;
+	cr_invalid: bool &default=F;
+	cr_length: count &default=0;
 	has_te: bool &default=F;
 	headers_done: bool &default=F;
 	container: bool &default=F;
@@ -306,8 +331,13 @@ global body_active: bool = T;
 global plugin_ok: bool = F;
 global empty_sha: string = "";
 global parts_cap_warned: bool = F;
+## P3-11: warn once when a response body is started from http_entity_data
+## because http_content_type was not raised.
+global deferred_start_warned: bool = F;
 
 const max_warnings: count = 16 &redef;
+## max int64_t for Content-Range first/last parsing (same bound as HTTP.cc).
+const body_int64_max: count = 9223372036854775807;
 ## P2-5: keep completed body_ids for at most this long / this many entries.
 ## TTL and count are both bounds; eviction is by append order (oldest first).
 const completed_body_ttl: interval = 10 min &redef;
@@ -486,6 +516,128 @@ function ce_is_passthrough(ce: string): bool
 		return T;
 	local first = to_lower(strip(parts[0]));
 	return first == "identity" || first == "br";
+	}
+
+## Parse an unsigned decimal prefix with the same int64 overflow bound as
+## HTTP.cc's atoi_n<int64_t>.  Content-Range first/last must be non-negative.
+function parse_body_uint(tok: string): BodyUint
+	{
+	local out: BodyUint;
+	local end = |tok|;
+	local i: count = 0;
+	local acc: count = 0;
+	while ( i < end )
+		{
+		local ch = tok[i];
+		if ( ch < "0" || ch > "9" )
+			break;
+		local d = to_count(ch);
+		if ( acc > (body_int64_max - d) / 10 )
+			return out;
+		acc = acc * 10 + d;
+		i += 1;
+		}
+	if ( i == 0 )
+		return out;
+	out$ok = T;
+	out$value = acc;
+	return out;
+	}
+
+## P2-12: body-side mirror of HTTP.cc 206 Content-Range handling.
+## range_length = last-first+1.  The body script is deliberately independent
+## from GalaxyHTTP, so this stays a compact, conservative parser: it accepts
+## the standard "bytes <first>-<last>/<instance>" form (spaces are removed,
+## tabs are not) and marks anything else invalid instead of guessing.
+function parse_body_content_range(value: string): BodyContentRange
+	{
+	local out: BodyContentRange;
+	local parts = split_string1(strip(value), / /);
+	if ( |parts| < 2 || parts[0] != "bytes" )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	local rest = gsub(parts[1], / /, "");
+	local slash = split_string1(rest, /\//);
+	if ( |slash| < 2 )
+		{
+		out$invalid = T;
+		return out;
+		}
+	local dash = split_string1(slash[0], /-/);
+	if ( |dash| < 2 )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	local first = parse_body_uint(dash[0]);
+	local last = parse_body_uint(dash[1]);
+	if ( ! first$ok || ! last$ok || last$value < first$value )
+		{
+		out$invalid = T;
+		return out;
+		}
+	local span = last$value - first$value;
+	if ( span > body_int64_max - 1 )
+		{
+		out$invalid = T;
+		return out;
+		}
+	out$valid = T;
+	out$length = span + 1;
+
+	local instance = slash[1];
+	if ( instance != "*" )
+		{
+		# Zeek accepts a negative instance without a weird; be stricter and
+		# mark it invalid so framing cannot be silently trusted.
+		local inst = parse_body_uint(instance);
+		if ( ! inst$ok )
+			out$invalid = T;
+		}
+	return out;
+	}
+
+## P2-12: effective declared length for body_meta and completion.  A valid
+## 206 Content-Range supplies range_length when CL is absent/0; otherwise the
+## analyzer effective length is max(CL, range_length).
+function body_effective_declared_len(e: Entity): count
+	{
+	if ( e$cr_valid )
+		{
+		if ( e$has_cl && e$cl > 0 )
+			return e$cl > e$cr_length ? e$cl : e$cr_length;
+		return e$cr_length;
+		}
+	return e$has_cl ? e$cl : 0;
+	}
+
+## P2-6/P2-12: explicit declared-vs-delivered comparison is safe only for a
+## top-level, non-TE entity delivered without decompression, with an exact CL
+## or a valid 206 Content-Range.
+function body_declared_comparable(e: Entity): bool
+	{
+	if ( e$has_te || e$part_seq != 0 || ! ce_is_passthrough(e$content_encoding) )
+		return F;
+	if ( e$cr_valid )
+		return T;
+	return e$has_cl && e$cl_exact;
+	}
+
+## P3-11: multipart/message top-level entities must never be treated as a
+## single body when the http_content_type event is missing.
+function body_is_container_ct(ct: string): bool
+	{
+	if ( ct == "" )
+		return F;
+	local semi = split_string1(to_lower(strip(ct)), /;/);
+	local slash = split_string1(semi[0], /\//);
+	if ( |slash| < 2 )
+		return F;
+	return slash[0] == "multipart" || slash[0] == "message";
 	}
 
 function charset_from_content_type(ct: string): string
@@ -705,6 +857,9 @@ function body_expected(m: MsgState, e: Entity): bool
 		if ( m$method == "CONNECT" && code >= 200 && code <= 299 )
 			return F;
 		}
+	# P3-12: 205 is body-expected (Zeek ExpectReplyMessageBody); a 205 with
+	# Content-Length: 0 intentionally produces a zero-byte body object.  Drop
+	# at the policy layer if undesired; do not reintroduce 205 no-body here.
 	# A response without CL/TE is close-delimited; an empty one is still a
 	# zero-length body and must produce START/END per M1.
 	return T;
@@ -719,6 +874,7 @@ function build_info(c: connection, m: MsgState, e: Entity, id: string,
 	local cs = cap_str(e$charset, max_charset_bytes);
 
 	local x: Info;
+	local decl = body_effective_declared_len(e);
 	x$ts = network_time();
 	x$schema_version = "galaxy-body-m1";
 	x$body_id = id;
@@ -739,14 +895,16 @@ function build_info(c: connection, m: MsgState, e: Entity, id: string,
 	x$content_type = ctype;
 	x$content_encoding = cenc;
 	x$charset = cs;
-	x$declared_len = e$has_cl ? e$cl : 0;
-	x$body_len_declared = x$declared_len;
+	# P2-12: body_len_declared is the analyzer-effective length (206 max(CL,
+	# range_length)); has_content_length still reflects CL header presence.
+	x$declared_len = decl;
+	x$body_len_declared = decl;
 	x$size_decoded = 0;
 	x$body_size_decoded = 0;
-	if ( e$has_cl && ! e$has_te )
+	if ( (e$has_cl || e$cr_valid) && ! e$has_te )
 		{
-		x$size_wire = e$cl;
-		x$body_size_wire = e$cl;
+		x$size_wire = decl;
+		x$body_size_wire = decl;
 		}
 	x$sha256 = "";
 	x$body_sha256 = "";
@@ -795,7 +953,7 @@ function build_start_meta(c: connection, m: MsgState, e: Entity, id: string,
 	s$body_scope = scope;
 	s$started_ts = time_to_double(e$begin_ts);
 	s$capture_policy = scope;
-	s$declared_len = e$has_cl ? e$cl : 0;
+	s$declared_len = body_effective_declared_len(e);
 	s$decoded = ce_is_decoded(e$content_encoding);
 	return s;
 	}
@@ -919,9 +1077,9 @@ function start_body(c: connection, m: MsgState, e: Entity): Entity
 	rt$cap = max_body_bytes;
 	rt$initial_scope = scope;
 	rt$started_ts = e$begin_ts;
-	rt$declared_len = e$has_cl ? e$cl : 0;
-	rt$cl_comparable = e$has_cl && e$cl_exact && ! e$has_te &&
-	                   e$part_seq == 0 && ce_is_passthrough(e$content_encoding);
+	rt$declared_len = body_effective_declared_len(e);
+	rt$cl_comparable = body_declared_comparable(e);
+	rt$range_invalid = e$cr_invalid;
 
 	body_meta[id] = x;
 	body_rt[id] = rt;
@@ -1075,21 +1233,30 @@ function finalize_body(c: connection, id: string, stat: http_message_stat,
 			}
 		}
 
-	# P2-6: stat alone does not prove a short CL body on a clean FIN.  Compare
-	# declared and delivered length only when the numbers are comparable:
-	# top-level (part_seq=0), no TE, no decompression, exact decimal CL, and no
-	# policy truncation (truncated is a clean prefix; complete may stay true).
+	# P2-12: malformed 206 Content-Range keeps framing unverified even when
+	# the delivered bytes look complete.
+	if ( rt$range_invalid )
+		{
+		complete = F;
+		m$warnings = add_warning(m$warnings, "content_range_invalid");
+		}
+
+	# P2-6/P2-12: stat alone does not prove a short declared body on a clean
+	# FIN.  Compare declared length with the bytes actually delivered by Zeek
+	# (produced_size, not the uploader-queue sent_size: body_complete is a
+	# protocol-layer verdict and must not change when the uploader is down).
 	if ( ! rt$truncated && rt$cl_comparable )
 		{
-		if ( rt$sent_size < rt$declared_len )
+		local delivered = rt$produced_size;
+		if ( delivered < rt$declared_len )
 			{
-			local missing = rt$declared_len - rt$sent_size;
+			local missing = rt$declared_len - delivered;
 			complete = F;
 			if ( missing > gap )
 				gap = missing;
 			m$warnings = add_warning(m$warnings, "declared_short");
 			}
-		else if ( rt$sent_size > rt$declared_len )
+		else if ( delivered > rt$declared_len )
 			{
 			complete = F;
 			m$warnings = add_warning(m$warnings, "declared_exceeded");
@@ -1533,6 +1700,22 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 		e$cl = parse_content_length(value);
 		e$cl_exact = cl_is_exact(value);
 		}
+	else if ( name == "CONTENT-RANGE" )
+		{
+		# P2-12: only 206 responses use Content-Range for body length.
+		if ( ! is_orig && m?$status_code && m$status_code == 206 )
+			{
+			e$cr_seen = T;
+			local cr = parse_body_content_range(value);
+			if ( cr$valid )
+				{
+				e$cr_valid = T;
+				e$cr_length = cr$length;
+				}
+			if ( cr$invalid )
+				e$cr_invalid = T;
+			}
+		}
 	else if ( name == "TRANSFER-ENCODING" )
 		e$has_te = T;
 
@@ -1665,13 +1848,48 @@ event http_entity_data(c: connection, is_orig: bool, length: count, data: string
 
 	if ( e$body_id == "" )
 		{
-		if ( ! e$deferred || e$depth != 1 )
+		if ( e$depth != 1 )
 			return;
+
+		local from_missing_event = F;
+		local allowed = e$deferred;
+		if ( ! allowed )
+			{
+			# P3-11: http_content_type normally starts the body.  If that event
+			# was missing, start a top-level response body on first data, but
+			# only after excluding known no-body states and multipart/message
+			# containers (using the Content-Type header when available).
+			if ( m$is_orig || e$no_body || e$container ||
+			     body_is_container_ct(e$content_type) ||
+			     ! body_expected(m, e) )
+				return;
+			from_missing_event = T;
+			allowed = T;
+			}
+		if ( ! allowed )
+			return;
+
 		e$part_seq = 0;
 		e$deferred = F;
 		e = start_body(c, m, e);
 		if ( e$body_id != "" )
+			{
 			m$body_ids += e$body_id;
+			if ( from_missing_event )
+				{
+				if ( e$body_id in body_meta )
+					{
+					local x = body_meta[e$body_id];
+					x$warnings = add_warning(x$warnings, "deferred_start");
+					body_meta[e$body_id] = x;
+					}
+				if ( ! deferred_start_warned )
+					{
+					deferred_start_warned = T;
+					Reporter::warning("GalaxyBody: http_content_type missing; response body started from http_entity_data");
+					}
+				}
+			}
 		m$entities[idx] = e;
 		d$current = m;
 		if ( is_orig )
@@ -1992,13 +2210,19 @@ event zeek_done() &priority=0
 			m$done_ts = network_time();
 			m$warnings = add_warning(m$warnings, "incomplete");
 			}
-
-		# P2-6: shutdown/removal path has no http_message_stat; a comparable
-		# short CL body is still explicit gap evidence.
-		if ( ! rt$truncated && rt$cl_comparable &&
-		     rt$sent_size < rt$declared_len )
+		if ( rt$range_invalid )
 			{
-			local missing = rt$declared_len - rt$sent_size;
+			m$complete = F;
+			m$body_complete = F;
+			m$warnings = add_warning(m$warnings, "content_range_invalid");
+			}
+
+		# P2-6/P2-12: shutdown/removal path has no http_message_stat; a
+		# comparable short declared body is still explicit gap evidence.
+		if ( ! rt$truncated && rt$cl_comparable &&
+		     rt$produced_size < rt$declared_len )
+			{
+			local missing = rt$declared_len - rt$produced_size;
 			if ( missing > m$gap )
 				m$gap = missing;
 			m$warnings = add_warning(m$warnings, "declared_short");

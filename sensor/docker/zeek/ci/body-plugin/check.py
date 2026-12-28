@@ -223,6 +223,13 @@ def main() -> int:
     for needle in ("declared_short", "declared_exceeded", "gap_unattributed",
                    "rt$cl_comparable", "ce_is_passthrough", "cl_is_exact"):
         require_in(body, needle, "P2-6 declared/gap evidence")
+    # P2-12/P3-11: 206 effective length and response-side data fallback.
+    for needle in ("parse_body_content_range", "body_effective_declared_len",
+                   "body_declared_comparable", "content_range_invalid",
+                   "body_is_container_ct", "deferred_start"):
+        require_in(body, needle, "P2-12/P3-11 body framing")
+    require_in(body, "rt$produced_size < rt$declared_len",
+               "P2-12 complete comparison uses delivered bytes")
     # P3-4: both sensors normalize '|' so the body_id separator cannot collide.
     require_in(body, r'gsub(sensor_id, /\|/, "-")',
                "P3-4 sensor_id '|' normalization")

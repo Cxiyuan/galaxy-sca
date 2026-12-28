@@ -195,15 +195,23 @@ export {
 		cl_last: count &default=0;
 		cl_count: count &default=0;
 		# Effective analyzer content_length evidence (CL token and/or 206
-		# Content-Range).  eff_len mirrors Zeek's content_length, which may be
-		# max(CL, range_length); cr_invalid marks a malformed/unsupported
-		# range so framing cannot be trusted.
+		# Content-Range).  eff_len follows HTTP.cc header order: valid CL takes
+		# max(current, range_length), CR with no positive length supplies
+		# range_length, but a later invalid/negative CL resets eff_len to 0
+		# without re-applying the range maximum.  cr_invalid marks a malformed/
+		# unsupported range so framing cannot be trusted.
 		eff_seen: bool &default=F;
 		eff_len: count &default=0;
 		cr_seen: bool &default=F;
 		cr_valid: bool &default=F;
 		cr_invalid: bool &default=F;
 		cr_length: count &default=0;
+		## Zeek HTTP_range_not_matching_len, top-level initial headers only
+		## (multipart part headers are not folded here).  The conditions mirror
+		## HTTP.cc: valid CL after a valid range compares against the raw CL
+		## (including 0); valid range after any effective length > 0 compares
+		## against the current effective max; bad/empty CL never sets it.
+		cr_mismatch: bool &default=F;
 		hdr_total: count &default=0;          # 未被 cap 截断的顶层 initial 头数
 		hdr_count: count &default=0;          # 仅顶层 initial 头（旧字段）
 		hdr_counts: table[string] of count &default=table();
@@ -330,6 +338,8 @@ export {
 		version_req: string &log &optional;
 		version_resp: string &log &optional;
 		content_type_req: string &log &optional;
+		## 原始 Content-Length 头值（重复时后值覆盖）。206 Content-Range
+		## 折叠出的有效长度只在 ext 的 *_body_len_declared/wire，不写入 L1。
 		content_length_req: count &log &optional;
 		transfer_encoding_req: string &log &optional;
 		content_encoding_req: string &log &optional;
@@ -1037,6 +1047,8 @@ function mime_after_first_token(value: string): string
 # range_length=last-first+1；范围本身非法时 valid=false 且 invalid=true；
 # range 可用但 instance 非法（含负值/空值）时 valid=true、invalid=true，
 # 保留 range 长度但让调用方置 framing_unverified。instance="*" 合法。
+# 注意：负 instance（如 /-1）在 Zeek 中 atoi_n 成功且不会 weird；这里为了
+# 保守 framing 证据把它标为 invalid，严于 Zeek 9.0.2。
 function parse_content_range_length(value: string): ContentRangeParse
 	{
 	local out: ContentRangeParse;
@@ -1087,6 +1099,7 @@ function parse_content_range_length(value: string): ContentRangeParse
 	if ( instance != "*" )
 		{
 		local inst = mime_parse_int64(instance);
+		# 负 instance 在 Zeek 中不触发 weird；这里仍标 invalid（严于 Zeek）。
 		if ( ! inst$ok || inst$negative )
 			out$invalid = T;
 		}
@@ -1248,9 +1261,9 @@ function dir_body_partial(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 
 function dir_expects_body(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 	{
+	# dir_no_body() already covers HEAD/all 1xx/204/304 (and the CONNECT 2xx
+	# RFC override).
 	if ( dir_no_body(rec, is_orig) )
-		return F;
-	if ( ! is_orig && rec?$status_code && is_1xx(rec$status_code) )
 		return F;
 
 	if ( d$body_seen )
@@ -1913,31 +1926,14 @@ function prepare_l1(rec: HTTP::Info, st: TxnState)
 	if ( has_hdr(resp, "SERVER") )
 		rec$server_header = first_hdr(resp, "SERVER");
 
-	# 重复 Content-Length 在分析器里是后值覆盖；206 时分析器还会把有效
-	# content_length 取 max(CL, range_length)。L1 单值字段跟随该有效值。
-	if ( req$eff_seen )
-		rec$content_length_req = declared_content_length(req);
-	else
-		{
-		local clv = hdr_vals(req, "CONTENT-LENGTH");
-		for ( i in clv )
-			{
-			if ( is_content_length_value(clv[i]) )
-				rec$content_length_req = parse_content_length(clv[i]);
-			}
-		}
-
-	if ( resp$eff_seen )
-		rec$content_length_resp = declared_content_length(resp);
-	else
-		{
-		local clvr = hdr_vals(resp, "CONTENT-LENGTH");
-		for ( i in clvr )
-			{
-			if ( is_content_length_value(clvr[i]) )
-				rec$content_length_resp = parse_content_length(clvr[i]);
-			}
-		}
+	# L1 content_length_* 保持调研文档的“原始 Content-Length”语义：重复时后值
+	# 覆盖，空 token 不覆盖；不折叠 206 Content-Range。206 的有效长度只在 ext
+	# 的 *_body_len_declared/*_body_len_wire 中体现。cl_seen=false 时不存在可落
+	# 盘的原始 CL token，因此不需要 hdr_values 回退（该回退不可达）。
+	if ( req$cl_seen )
+		rec$content_length_req = req$cl_last;
+	if ( resp$cl_seen )
+		rec$content_length_resp = resp$cl_last;
 
 	if ( req?$sha256 )
 		rec$req_body_sha256 = req$sha256;
@@ -2415,6 +2411,8 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 	     (has_te(resp) || has_decoding_content_encoding(resp) ||
 	      resp$cr_invalid) )
 		add_flag(flags, "resp_body_framing_unverified");
+	if ( resp$cr_mismatch )
+		add_flag(flags, "resp_content_range_mismatch");
 	# P1-2: framing evidence follows the analyzer's accepted CL token, not
 	# mere header presence.  An empty/no-token CL does not declare a length,
 	# so the body remains close-delimited evidence.  A valid 206 Content-Range
@@ -2840,7 +2838,10 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 					d$eff_seen = T;
 					d$eff_len = d$cl_last;
 					# HTTP.cc: on a 206 after a valid Content-Range,
-					# content_length = max(CL, range_length).
+					# content_length = max(CL, range_length); a differing
+					# raw CL raises HTTP_range_not_matching_len.
+					if ( d$cr_valid && d$cr_length != d$cl_last )
+						d$cr_mismatch = T;
 					if ( d$cr_valid && d$cr_length > d$eff_len )
 						d$eff_len = d$cr_length;
 					}
@@ -2865,6 +2866,11 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 				d$cr_length = cr$length;
 				if ( d$eff_seen && d$eff_len > 0 )
 					{
+					# HTTP.cc raises HTTP_range_not_matching_len when the
+					# current effective content_length (raw CL or a prior
+					# range maximum) differs from this range_length.
+					if ( d$eff_len != cr$length )
+						d$cr_mismatch = T;
 					if ( cr$length > d$eff_len )
 						d$eff_len = cr$length;
 					}
