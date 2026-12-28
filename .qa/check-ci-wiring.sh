@@ -142,7 +142,7 @@ require_regex .github/workflows/sensor-console.yml \
   "uploader publish must depend on qa-uploader"
 
 echo "== QA workflows are reusable and module-scoped =="
-for file in qa-go-control.yml qa-sensor-manager.yml qa-uploader.yml qa-zeek.yml qa-suricata.yml; do
+for file in qa-go-control.yml qa-sensor-manager.yml qa-uploader.yml qa-uploader-s3.yml qa-zeek.yml qa-suricata.yml; do
   require_line ".github/workflows/$file" "workflow_call:" \
     "$file must be a reusable workflow"
 done
@@ -151,7 +151,7 @@ require_line .github/workflows/qa-static.yml \
   "qa-static must run on pull_request"
 
 echo "== QA workflows do not build or publish products =="
-for file in qa-go-control.yml qa-sensor-manager.yml qa-uploader.yml qa-zeek.yml qa-suricata.yml; do
+for file in qa-go-control.yml qa-sensor-manager.yml qa-uploader.yml qa-uploader-s3.yml qa-zeek.yml qa-suricata.yml; do
   if grep -Eq '^[[:space:]]*(go build|docker build|docker push|npm run build)' \
       ".github/workflows/$file"; then
     fail "$file must not build or publish product artifacts"
@@ -172,6 +172,7 @@ for name in (
     "qa-go-control.yml",
     "qa-sensor-manager.yml",
     "qa-uploader.yml",
+    "qa-uploader-s3.yml",
     "qa-zeek.yml",
     "qa-suricata.yml",
 ):
