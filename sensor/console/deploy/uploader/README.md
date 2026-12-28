@@ -63,7 +63,9 @@ day) on the bucket.
 - body: `v1/date=YYYY-MM-DD/sensor=<sensor>/tx=<tx>/dir=<req|resp>/part=<n>/<body_id>.bin`
 - manifest: `v1/manifests/<body_id>.json` (written before the final ACK)
   - `final=false` while a multipart Complete is in flight; `final=true` only
-    after the object is durable and the manifest is complete.
+    after the object is durable and the manifest is complete. A legacy
+    manifest without `final` is treated as final; `final=false` is not
+    sufficient for `object_available` without sha256/size reconciliation.
   - Multipart recovery uses the pending manifest plus the object size, then
     rewrites the final manifest before returning `stored`/`partial`.
 - S3 object metadata carries body-id and body context. Single-PUT objects also
