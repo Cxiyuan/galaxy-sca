@@ -87,6 +87,34 @@ func TestPutObject(t *testing.T) {
 	}
 }
 
+func TestPutObjectRetriesServerError(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("ETag", `"retry-ok"`)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := testS3Client(t, srv)
+	client.cfg.MaxAttempts = 2
+	client.cfg.BaseBackoff = time.Millisecond
+	info, err := client.PutObject(context.Background(), "key=1", []byte("hello"), nil, "text/plain")
+	if err != nil {
+		t.Fatalf("PutObject after 5xx: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if info.ETag != `"retry-ok"` {
+		t.Fatalf("etag = %q", info.ETag)
+	}
+}
+
 func TestHeadObjectNotFound(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

@@ -8,7 +8,7 @@ import (
 
 func validBodyStart() BodyStart {
 	return BodyStart{
-		BodyID:      strings.Repeat("a", 64),
+		BodyID:      sha256Hex([]byte("gscb1|sensor-1|C1|1|T|0")),
 		TxKey:       "tx-1",
 		SensorID:    "sensor-1",
 		UID:         "C1",
@@ -76,6 +76,11 @@ func TestBodyStartValidate(t *testing.T) {
 		t.Fatalf("valid body start rejected: %v", err)
 	}
 	meta := validBodyStart()
+	meta.BodyID = strings.Repeat("b", 64)
+	if err := meta.Validate(); err == nil {
+		t.Fatal("body_id mismatch accepted")
+	}
+	meta = validBodyStart()
 	meta.BodyScope = "bogus"
 	if err := meta.Validate(); err == nil {
 		t.Fatal("invalid body_scope accepted")

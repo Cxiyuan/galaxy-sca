@@ -3,6 +3,7 @@ package uploader
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -14,10 +15,13 @@ func testEnv(values map[string]string) func(string) string {
 
 func baseEnv() map[string]string {
 	return map[string]string{
-		"GALAXY_BODY_S3_ENDPOINT":   "http://minio:9000",
-		"GALAXY_BODY_S3_BUCKET":     "b",
-		"GALAXY_BODY_S3_ACCESS_KEY": "access",
-		"GALAXY_BODY_S3_SECRET_KEY": "secret",
+		"GALAXY_BODY_S3_ENDPOINT":         "http://minio:9000",
+		"GALAXY_BODY_S3_BUCKET":           "b",
+		"GALAXY_BODY_S3_ACCESS_KEY":       "access",
+		"GALAXY_BODY_S3_SECRET_KEY":       "secret",
+		"GALAXY_BODY_S3_SSE":              "AES256",
+		"GALAXY_BODY_ALLOW_INSECURE_HTTP": "true",
+		"GALAXY_BODY_ALLOW_UNENCRYPTED":   "false",
 	}
 }
 
@@ -78,6 +82,35 @@ func TestLoadConfigMissingSecret(t *testing.T) {
 	delete(env, "GALAXY_BODY_S3_SECRET_KEY")
 	if _, err := LoadConfig(nil, testEnv(env)); err == nil {
 		t.Fatal("missing secret accepted")
+	}
+}
+
+func TestLoadConfigRejectsInsecureHTTP(t *testing.T) {
+	env := baseEnv()
+	delete(env, "GALAXY_BODY_ALLOW_INSECURE_HTTP")
+	if _, err := LoadConfig(nil, testEnv(env)); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("insecure endpoint error = %v, want https requirement", err)
+	}
+}
+
+func TestLoadConfigRejectsUnencryptedObjects(t *testing.T) {
+	env := baseEnv()
+	delete(env, "GALAXY_BODY_S3_SSE")
+	if _, err := LoadConfig(nil, testEnv(env)); err == nil || !strings.Contains(err.Error(), "sse is required") {
+		t.Fatalf("unencrypted object error = %v, want SSE requirement", err)
+	}
+}
+
+func TestLoadConfigRejectsWorldReadableSecret(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secret")
+	if err := os.WriteFile(path, []byte("from-file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := baseEnv()
+	env["GALAXY_BODY_S3_SECRET_KEY_FILE"] = path
+	if _, err := LoadConfig(nil, testEnv(env)); err == nil || !strings.Contains(err.Error(), "group/other accessible") {
+		t.Fatalf("world-readable secret error = %v, want permission rejection", err)
 	}
 }
 

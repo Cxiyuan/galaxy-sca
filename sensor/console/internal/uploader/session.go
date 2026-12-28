@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	manifestPrefix    = "v1/manifests/"
-	BodySchemaVersion = "galaxy-body-m1"
+	manifestPrefix        = "v1/manifests/"
+	manifestStatusPending = "pending"
+	BodySchemaVersion     = "galaxy-body-m1"
 )
 
 var errBodyTooLarge = errors.New("body exceeds max-body bytes")
@@ -207,6 +208,9 @@ func (s *bodySession) Finish(ctx context.Context, end BodyEnd) UploadResult {
 		if s.matchesExisting(ctx, existing, sum, size) {
 			s.abortMultipart(ctx)
 			res := s.result(status, existing.ETag)
+			if err := s.ensureFinalManifest(ctx, res, end); err != nil {
+				return s.failMeta(ctx, err)
+			}
 			res.Warnings = append(res.Warnings, "idempotent_replay")
 			return res
 		}
@@ -236,9 +240,14 @@ func (s *bodySession) Finish(ctx context.Context, end BodyEnd) UploadResult {
 			s.parts = append(s.parts, CompletedPart{PartNumber: s.nextPart, ETag: partETag})
 			s.nextPart++
 		}
+		pending := s.result(manifestStatusPending, "")
+		pending.ETag = ""
+		if err := s.writeManifest(ctx, pending, end, false); err != nil {
+			return s.failMeta(ctx, err)
+		}
 		etag, err = s.client.CompleteMultipartUpload(ctx, s.key, s.uploadID, s.parts)
 		if err != nil {
-			return s.failErr(ctx, "complete_multipart_failed", err)
+			return s.recoverComplete(ctx, status, sum, size, end, err)
 		}
 		s.uploadID = ""
 	} else {
@@ -251,8 +260,8 @@ func (s *bodySession) Finish(ctx context.Context, end BodyEnd) UploadResult {
 	s.attempts = 1
 
 	res := s.result(status, etag)
-	if err := s.writeManifest(ctx, res, end); err != nil {
-		res.Warnings = append(res.Warnings, "meta_sidecar_failed")
+	if err := s.writeManifest(ctx, res, end, true); err != nil {
+		return s.failMeta(ctx, err)
 	}
 	if s.truncated || end.Truncated {
 		res.Warnings = append(res.Warnings, "truncated")
@@ -263,6 +272,29 @@ func (s *bodySession) Finish(ctx context.Context, end BodyEnd) UploadResult {
 	if !end.Complete {
 		res.Warnings = append(res.Warnings, "incomplete")
 	}
+	return res
+}
+
+func (s *bodySession) recoverComplete(ctx context.Context, status, sum string, size uint64, end BodyEnd, cause error) UploadResult {
+	existing, err := s.client.HeadObject(ctx, s.key)
+	if err == nil && existing.Exists && existing.Size == int64(size) {
+		sidecar, manifestErr := s.readManifest(ctx)
+		if manifestErr == nil && sidecar.SHA256 == sum && sidecar.Size == size {
+			s.uploadID = ""
+			res := s.result(status, existing.ETag)
+			if err := s.writeManifest(ctx, res, end, true); err != nil {
+				return s.failMeta(ctx, err)
+			}
+			res.Warnings = append(res.Warnings, "complete_recovered")
+			return res
+		}
+	}
+	return s.failErr(ctx, "complete_multipart_failed", cause)
+}
+
+func (s *bodySession) failMeta(ctx context.Context, cause error) UploadResult {
+	res := s.failErr(ctx, "meta_sidecar_failed", cause)
+	res.Warnings = append(res.Warnings, "meta_sidecar_failed")
 	return res
 }
 
@@ -345,7 +377,10 @@ func (s *bodySession) abortMultipart(ctx context.Context) {
 }
 
 func (s *bodySession) matchesExisting(ctx context.Context, existing ObjectInfo, sum string, size uint64) bool {
-	if existing.SHA256 != "" && existing.Size == int64(size) && existing.SHA256 == sum {
+	if existing.Size != int64(size) {
+		return false
+	}
+	if existing.SHA256 != "" && existing.SHA256 == sum {
 		return true
 	}
 	sidecar, err := s.readManifest(ctx)
@@ -390,9 +425,18 @@ func (s *bodySession) manifestKey() string {
 	return manifestPrefix + s.meta.BodyID + ".json"
 }
 
-func (s *bodySession) writeManifest(ctx context.Context, res UploadResult, end BodyEnd) error {
+func (s *bodySession) ensureFinalManifest(ctx context.Context, res UploadResult, end BodyEnd) error {
+	sidecar, err := s.readManifest(ctx)
+	if err == nil && sidecar.Final && sidecar.SHA256 == res.SHA256 && sidecar.Size == res.Size && sidecar.Status == res.Status {
+		return nil
+	}
+	return s.writeManifest(ctx, res, end, true)
+}
+
+func (s *bodySession) writeManifest(ctx context.Context, res UploadResult, end BodyEnd, final bool) error {
 	sidecar := objectMetaSidecar{
 		SchemaVersion:   BodySchemaVersion,
+		Final:           final,
 		BodyID:          s.meta.BodyID,
 		Status:          res.Status,
 		SHA256:          res.SHA256,
@@ -446,6 +490,7 @@ func (s *bodySession) readManifest(ctx context.Context) (objectMetaSidecar, erro
 
 type objectMetaSidecar struct {
 	SchemaVersion   string  `json:"schema_version"`
+	Final           bool    `json:"final"`
 	BodyID          string  `json:"body_id"`
 	Status          string  `json:"status"`
 	SHA256          string  `json:"sha256"`

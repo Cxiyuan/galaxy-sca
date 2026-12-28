@@ -91,6 +91,14 @@ func (b BodyStart) Validate() error {
 	if b.UID == "" {
 		return fmt.Errorf("uid is required")
 	}
+	orig := "F"
+	if b.IsOrig {
+		orig = "T"
+	}
+	wantBodyID := sha256Hex([]byte(fmt.Sprintf("gscb1|%s|%s|%d|%s|%d", b.SensorID, b.UID, b.TransDepth, orig, b.PartSeq)))
+	if b.BodyID != wantBodyID {
+		return fmt.Errorf("body_id does not match the gscb1 formula")
+	}
 	switch b.HTTPVersion {
 	case "HTTP/1.0", "HTTP/1.1":
 	default:

@@ -32,7 +32,13 @@ Key defaults:
 - part size: 8 MiB, body cap: 16 MiB
 - max connections: 8
 - body timeout: 10m, idle timeout: 5m
-- S3: path-style, SSE off unless `GALAXY_BODY_S3_SSE` is set
+- S3: path-style, HTTPS required, SSE required (`AES256` or `aws:kms`)
+
+Development-only flags `--allow-insecure-http` and `--allow-unencrypted`
+(environment equivalents `GALAXY_BODY_ALLOW_INSECURE_HTTP` and
+`GALAXY_BODY_ALLOW_UNENCRYPTED`) relax those two production checks. Do not set
+them in a deployed sensor. The secret file must be 0600; group/other-readable
+files are rejected.
 
 MinIO bucket must already exist. The uploader only needs:
 `PutObject`, `AbortMultipartUpload`, `ListMultipartUploadParts`, `HeadObject`,
@@ -56,6 +62,10 @@ day) on the bucket.
 
 - body: `v1/date=YYYY-MM-DD/sensor=<sensor>/tx=<tx>/dir=<req|resp>/part=<n>/<body_id>.bin`
 - manifest: `v1/manifests/<body_id>.json` (written before the final ACK)
+  - `final=false` while a multipart Complete is in flight; `final=true` only
+    after the object is durable and the manifest is complete.
+  - Multipart recovery uses the pending manifest plus the object size, then
+    rewrites the final manifest before returning `stored`/`partial`.
 - S3 object metadata carries body-id and body context. Single-PUT objects also
   carry final sha256/size/status; for multipart objects the manifest is
   authoritative for the final hash, size, and status.
@@ -67,8 +77,9 @@ day) on the bucket.
   `partial` with `gap>0`.
 - Bodies exceeding `GALAXY_BODY_MAX_BODY` are rejected with `oversize`; Zeek's
   cap must be at or below the uploader cap.
-- If the manifest write fails after the object is durable, the ACK carries
-  `meta_sidecar_failed`; the object is still readable via the ACK.
+- If the manifest cannot be written, the ACK is `failed`/retryable with
+  `meta_sidecar_failed`; the object may still be durable, and a body_id replay
+  rewrites the final manifest before returning success.
 - If the final ACK is lost, the manifest allows the reader to reconcile by
   `body_id`.
 - The uploader never writes body bytes to local disk and aborts incomplete
@@ -78,5 +89,6 @@ day) on the bucket.
 
 Unit tests live next to the package and run with the rest of
 `./console/...` in the sensor-manager CI gate. They cover the 32-byte frame,
-object key sanitization, SigV4 canonicalization, S3 single PUT/multipart, and
-session hashing/idempotency/partial behaviour.
+object key sanitization, SigV4 canonicalization, S3 single PUT/multipart,
+session hashing/idempotency/partial behaviour, manifest failure/replay, and
+multipart Complete response loss.
