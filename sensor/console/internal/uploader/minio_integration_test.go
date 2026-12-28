@@ -599,7 +599,14 @@ func integrationWriteChunk(t *testing.T, conn net.Conn, seq uint64, bodyID strin
 	if err != nil {
 		t.Fatalf("EncodeChunk: %v", err)
 	}
-	integrationWriteFrame(t, conn, FrameChunk, seq, bodyID, payload)
+	// CHUNK is a binary frame; never JSON-marshal its payload.
+	frame, err := NewFrame(FrameChunk, seq, bodyID, payload)
+	if err != nil {
+		t.Fatalf("NewFrame CHUNK: %v", err)
+	}
+	if err := WriteFrame(conn, frame); err != nil {
+		t.Fatalf("WriteFrame CHUNK: %v", err)
+	}
 }
 
 func integrationReadFrame(t *testing.T, conn net.Conn) Frame {
