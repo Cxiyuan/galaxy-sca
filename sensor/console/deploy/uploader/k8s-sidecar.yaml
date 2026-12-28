@@ -1,0 +1,61 @@
+# Example sidecar fragment. The Zeek image is intentionally a placeholder;
+# keep the Zeek container in the same fsGroup so it can connect to the socket.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sensor-zeek
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sensor-zeek
+  template:
+    metadata:
+      labels:
+        app: sensor-zeek
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: zeek
+          image: ghcr.io/cxiyuan/galaxy-sca/zeek-sensor:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: body-sock
+              mountPath: /run/galaxy-sca
+          # The Zeek body plugin connects to /run/galaxy-sca/body.sock and
+          # retries with backoff until the uploader has created it.
+
+        - name: body-uploader
+          image: ghcr.io/cxiyuan/galaxy-sca/galaxy-body-uploader:latest
+          args: ["--socket", "/run/galaxy-sca/body.sock"]
+          envFrom:
+            - secretRef:
+                name: body-uploader-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 384Mi
+          volumeMounts:
+            - name: body-sock
+              mountPath: /run/galaxy-sca
+      volumes:
+        - name: body-sock
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
