@@ -7,6 +7,9 @@
 version: 1
 
 sensor:
+  # Stable identity injected into Zeek as GALAXY_SENSOR_ID. It must not
+  # contain ':' or '|', and must remain unchanged across restarts.
+  id: edge-01
   name: edge-01
   monitor_interface: mon0
   management_interface: mgmt0
@@ -44,6 +47,10 @@ engines:
     block_size: 32768
     buffer_size: 32768
     checksum_checks: kernel
+  body_uploader:
+    image: ghcr.io/cxiyuan/galaxy-sca/galaxy-body-uploader:latest
+    # Host env file containing GALAXY_BODY_S3_*; keep it 0600 and out of Git.
+    env_file: /etc/galaxy-sca/body-uploader.env
 
 logs:
   root: /var/log/galaxy-sca

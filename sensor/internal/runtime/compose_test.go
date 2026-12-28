@@ -60,6 +60,8 @@ func TestRenderComposeContract(t *testing.T) {
 		`image: "ghcr.io/cxiyuan/sensor-zeek:latest"`,
 		`image: "ghcr.io/cxiyuan/sensor-suricata:latest"`,
 		`image: "ghcr.io/cxiyuan/sensor-suricata-rules:latest"`,
+		`image: "ghcr.io/cxiyuan/galaxy-sca/galaxy-body-uploader:latest"`,
+		`image: "busybox:1.36"`,
 		`network_mode: "host"`,
 		`- "ALL"`,
 		`- "NET_RAW"`,
@@ -68,9 +70,18 @@ func TestRenderComposeContract(t *testing.T) {
 		`read_only: true`,
 		`restart: "unless-stopped"`,
 		`restart: "no"`,
+		`stop_grace_period: "20s"`,
 		`cpuset: "2,4,6,8"`,
 		`cpuset: "3,5,7,9"`,
 		`ZEEK_CONFIG_DIR: "/etc/galaxy-sca/zeek"`,
+		`GALAXY_SENSOR_ID: "edge-01"`,
+		`group_add:`,
+		`- "65532"`,
+		`user: "65532:65532"`,
+		`command: ["--socket", "/run/galaxy-sca/body.sock"]`,
+		`path: "/etc/galaxy-sca/body-uploader.env"`,
+		`required: false`,
+		`"body-sock:/run/galaxy-sca"`,
 		`SURICATA_RUN_SCRIPT: "/etc/galaxy-sca/suricata/run-suricata.sh"`,
 		`"/var/lib/galaxy-sca/rendered/zeek:/etc/galaxy-sca/zeek:ro"`,
 		`"/var/log/galaxy-sca/zeek:/var/log/zeek"`,
@@ -81,9 +92,11 @@ func TestRenderComposeContract(t *testing.T) {
 		`"/var/lib/galaxy-sca/run/suricata:/var/run/suricata"`,
 		`"suricata-rules:/rules"`,
 		`condition: "service_completed_successfully"`,
+		`condition: "service_started"`,
 		`test: ["CMD", "/usr/local/bin/zeek-healthcheck.sh"]`,
 		`test: ["CMD-SHELL", "suricatasc -c uptime || suricatasc -c dump-counters"]`,
 		`name: "galaxy-sca-suricata-rules"`,
+		`name: "galaxy-sca-body-sock"`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(out, want) {
@@ -110,6 +123,9 @@ func TestRenderComposeCustomConfig(t *testing.T) {
 		`image: "ghcr.io/example/sensor-zeek:8.0.0"`,
 		`image: "ghcr.io/example/sensor-suricata:7.0.0"`,
 		`image: "ghcr.io/example/sensor-suricata-rules:2026.12.27"`,
+		`image: "ghcr.io/example/galaxy-body-uploader:2.0.0"`,
+		`GALAXY_SENSOR_ID: "edge-02"`,
+		`path: "/srv/galaxy/body-uploader.env"`,
 		`cpuset: "10,12"`,
 		`cpuset: "11,13"`,
 		`"/srv/galaxy/state/rendered/zeek:/etc/galaxy-sca/zeek:ro"`,
@@ -119,6 +135,7 @@ func TestRenderComposeCustomConfig(t *testing.T) {
 		`"/srv/galaxy/logs/suricata:/var/log/suricata"`,
 		`"/srv/galaxy/state/run/suricata:/var/run/suricata"`,
 		`name: "edge-01-suricata-rules"`,
+		`name: "edge-01-body-sock"`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(out, want) {
@@ -224,6 +241,7 @@ func defaultTestConfig() *model.Config {
 	return &model.Config{
 		Version: 1,
 		Sensor: model.SensorConfig{
+			ID:                  "edge-01",
 			Name:                "edge-01",
 			MonitorInterface:    "mon0",
 			ManagementInterface: "mgmt0",
@@ -261,6 +279,10 @@ func defaultTestConfig() *model.Config {
 				BufferSize:     32768,
 				ChecksumChecks: "kernel",
 			},
+			BodyUploader: model.BodyUploaderConfig{
+				Image:   "ghcr.io/cxiyuan/galaxy-sca/galaxy-body-uploader:latest",
+				EnvFile: "/etc/galaxy-sca/body-uploader.env",
+			},
 		},
 		Logs: model.LogsConfig{
 			Root:     "/var/log/galaxy-sca",
@@ -288,9 +310,12 @@ func customTestConfig() *model.Config {
 		Zeek:       []int{10, 12},
 		Suricata:   []int{11, 13},
 	}
+	cfg.Sensor.ID = "edge-02"
 	cfg.Engines.Zeek.Image = "ghcr.io/example/sensor-zeek:8.0.0"
 	cfg.Engines.Suricata.Image = "ghcr.io/example/sensor-suricata:7.0.0"
 	cfg.Engines.Suricata.RulesImage = "ghcr.io/example/sensor-suricata-rules:2026.12.27"
+	cfg.Engines.BodyUploader.Image = "ghcr.io/example/galaxy-body-uploader:2.0.0"
+	cfg.Engines.BodyUploader.EnvFile = "/srv/galaxy/body-uploader.env"
 	cfg.Logs.Root = "/srv/galaxy/logs"
 	cfg.Logs.Zeek = "/srv/galaxy/logs/zeek"
 	cfg.Logs.Suricata = "/srv/galaxy/logs/suricata"

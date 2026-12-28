@@ -145,8 +145,9 @@ func (m *Manager) WriteCompose() error {
 }
 
 // Check performs read-only readiness checks: the Compose file renders, the
-// docker CLI is on PATH, and the compose plugin is installed. It never writes
-// files or touches containers, volumes, or networks.
+// body uploader env file exists, the docker CLI is on PATH, and the compose
+// plugin is installed. It never writes files or touches containers, volumes,
+// or networks.
 //
 // The rules volume is intentionally not required here: first-time deployments
 // run check before rules sync, so a missing volume must not fail the check.
@@ -158,6 +159,9 @@ func (m *Manager) Check(ctx context.Context) error {
 	}
 	if len(m.compose) == 0 {
 		return errors.New("runtime: compose rendering produced no output")
+	}
+	if _, err := os.Stat(m.cfg.Engines.BodyUploader.EnvFile); err != nil {
+		return fmt.Errorf("runtime: body uploader env file %s: %w", m.cfg.Engines.BodyUploader.EnvFile, err)
 	}
 
 	if _, err := m.runner.Run(ctx, composeBinary, "--version"); err != nil {

@@ -72,6 +72,7 @@ func Default() *model.Config {
 		Suricata:   []int{3, 5, 7, 9},
 	}
 	sensor := model.SensorConfig{
+		ID:                  "edge-01",
 		Name:                "edge-01",
 		MonitorInterface:    "mon0",
 		ManagementInterface: "mgmt0",
@@ -103,9 +104,14 @@ func Default() *model.Config {
 		BufferSize:     32768,
 		ChecksumChecks: "kernel",
 	}
+	bodyUploader := model.BodyUploaderConfig{
+		Image:   "ghcr.io/cxiyuan/galaxy-sca/galaxy-body-uploader:latest",
+		EnvFile: "/etc/galaxy-sca/body-uploader.env",
+	}
 	engines := model.EnginesConfig{
-		Zeek:     zeek,
-		Suricata: suricata,
+		Zeek:         zeek,
+		Suricata:     suricata,
+		BodyUploader: bodyUploader,
 	}
 	logs := model.LogsConfig{
 		Root:     "/var/log/galaxy-sca",
@@ -152,6 +158,19 @@ func Validate(cfg *model.Config) error {
 
 	if isBlank(cfg.Sensor.Name) {
 		add("sensor.name: must not be empty")
+	}
+	if isBlank(cfg.Sensor.ID) {
+		add("sensor.id: must not be empty")
+	} else {
+		if hasControl(cfg.Sensor.ID) {
+			add("sensor.id: must not contain control characters")
+		}
+		if strings.ContainsAny(cfg.Sensor.ID, "|:") {
+			add("sensor.id: must not contain ':' or '|' (body_id/tx_key separators)")
+		}
+		if len(cfg.Sensor.ID) > 128 {
+			add("sensor.id: must be at most 128 bytes, got %d", len(cfg.Sensor.ID))
+		}
 	}
 	if isBlank(cfg.Sensor.MonitorInterface) {
 		add("sensor.monitor_interface: must not be empty")
@@ -231,6 +250,14 @@ func Validate(cfg *model.Config) error {
 	}
 	if isBlank(cfg.Engines.Suricata.RulesImage) {
 		add("engines.suricata.rules_image: must not be empty")
+	}
+	if isBlank(cfg.Engines.BodyUploader.Image) {
+		add("engines.body_uploader.image: must not be empty")
+	}
+	if isBlank(cfg.Engines.BodyUploader.EnvFile) {
+		add("engines.body_uploader.env_file: must not be empty")
+	} else if !filepath.IsAbs(cfg.Engines.BodyUploader.EnvFile) {
+		add("engines.body_uploader.env_file: must be an absolute path, got %q", cfg.Engines.BodyUploader.EnvFile)
 	}
 	if cfg.Engines.Suricata.RingSize <= 0 {
 		add("engines.suricata.ring_size: must be greater than 0, got %d", cfg.Engines.Suricata.RingSize)

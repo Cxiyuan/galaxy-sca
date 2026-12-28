@@ -21,6 +21,9 @@ type Config struct {
 
 // SensorConfig identifies the two NICs and their link-level settings.
 type SensorConfig struct {
+	// ID is the stable sensor identity injected into Zeek as
+	// GALAXY_SENSOR_ID. Name is a human-readable label and may change.
+	ID                  string `yaml:"id" json:"id"`
 	Name                string `yaml:"name" json:"name"`
 	MonitorInterface    string `yaml:"monitor_interface" json:"monitor_interface"`
 	ManagementInterface string `yaml:"management_interface" json:"management_interface"`
@@ -60,8 +63,17 @@ type CPUConfig struct {
 
 // EnginesConfig holds image references and per-engine buffer settings.
 type EnginesConfig struct {
-	Zeek     ZeekConfig     `yaml:"zeek" json:"zeek"`
-	Suricata SuricataConfig `yaml:"suricata" json:"suricata"`
+	Zeek         ZeekConfig         `yaml:"zeek" json:"zeek"`
+	Suricata     SuricataConfig     `yaml:"suricata" json:"suricata"`
+	BodyUploader BodyUploaderConfig `yaml:"body_uploader" json:"body_uploader"`
+}
+
+// BodyUploaderConfig describes the Zeek body uploader sidecar. EnvFile is the
+// host path mounted as the container's env_file and must contain the S3
+// credentials; it is deliberately not represented as inline configuration.
+type BodyUploaderConfig struct {
+	Image   string `yaml:"image" json:"image"`
+	EnvFile string `yaml:"env_file" json:"env_file"`
 }
 
 // ZeekConfig describes the Zeek sensor image.
