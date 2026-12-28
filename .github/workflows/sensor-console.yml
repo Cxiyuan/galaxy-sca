@@ -288,3 +288,8 @@ jobs:
     with:
       console-artifact: galaxy-console-linux-amd64
       web-artifact: galaxy-console-web-dist
+
+  qa-uploader-s3:
+    name: Body uploader S3 integration gate
+    needs: [test]
+    uses: ./.github/workflows/qa-uploader-s3.yml
