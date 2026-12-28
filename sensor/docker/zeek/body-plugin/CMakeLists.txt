@@ -42,3 +42,19 @@ zeek_add_plugin(
         src/body.bif
     SCRIPT_FILES
         scripts/__load__.zeek)
+
+# P3-7/P2-16 behavior tests: standalone BodyWriter queue/grace/accounting.
+# These need no Zeek headers or a live uploader socket.
+option(GALAXY_BODY_BUILD_TESTS "Build BodyWriter behavior tests" ON)
+if (GALAXY_BODY_BUILD_TESTS)
+    enable_testing()
+    add_executable(galaxy_body_writer_test
+        tests/body_writer_test.cc
+        src/BodyWriter.cc)
+    target_include_directories(galaxy_body_writer_test PRIVATE src)
+    target_compile_features(galaxy_body_writer_test PRIVATE cxx_std_17)
+    target_compile_definitions(galaxy_body_writer_test PRIVATE GALAXY_BODY_TEST)
+    find_package(Threads REQUIRED)
+    target_link_libraries(galaxy_body_writer_test PRIVATE Threads::Threads)
+    add_test(NAME galaxy_body_writer_test COMMAND galaxy_body_writer_test)
+endif ()

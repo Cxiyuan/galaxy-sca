@@ -597,10 +597,6 @@ bool BodyWriter::Chunk(const std::string& body_id, uint64_t offset, const std::s
         last_error_ = kErrNotConfigured;
         return false;
     }
-    if (!connected_) {
-        last_error_ = kErrTransport;
-        return false;
-    }
     if (data.size() > kMaxPayloadLen - kChunkHeaderLen) {
         last_error_ = kErrOversize;
         return false;
@@ -611,6 +607,10 @@ bool BodyWriter::Chunk(const std::string& body_id, uint64_t offset, const std::s
     auto it = bodies_.find(body_id);
     if (it == bodies_.end()) {
         last_error_ = kErrBadBodyId;
+        return false;
+    }
+    if (!it->second.preconnect && !connected_) {
+        last_error_ = kErrTransport;
         return false;
     }
     if (it->second.end_enqueued || it->second.end_sent || it->second.aborting) {
@@ -644,10 +644,6 @@ bool BodyWriter::End(const std::string& body_id, const std::string& meta_json) {
         last_error_ = kErrNotConfigured;
         return false;
     }
-    if (!connected_) {
-        last_error_ = kErrTransport;
-        return false;
-    }
     if (meta_json.size() > kMaxPayloadLen) {
         last_error_ = kErrOversize;
         return false;
@@ -656,6 +652,10 @@ bool BodyWriter::End(const std::string& body_id, const std::string& meta_json) {
     auto it = bodies_.find(body_id);
     if (it == bodies_.end()) {
         last_error_ = kErrBadBodyId;
+        return false;
+    }
+    if (!it->second.preconnect && !connected_) {
+        last_error_ = kErrTransport;
         return false;
     }
     if (it->second.end_enqueued || it->second.end_sent || it->second.aborting) {
@@ -1454,6 +1454,12 @@ void BodyWriter::CheckAckTimeouts() {
             if (!rt.end_sent && rt.preconnect && now >= rt.deadline) {
                 // P3-7: bounded startup grace expired before the first
                 // connection.  Fail explicitly and release the slot.
+                for (const auto& frame : rt.frames) {
+                    const uint64_t wire =
+                        kHeaderSize + frame.body_id.size() + frame.payload.size();
+                    total_bytes_ -= std::min(total_bytes_, wire);
+                    total_frames_ -= std::min<uint64_t>(total_frames_, 1);
+                }
                 expired.push_back(MakeFailure(it->first, "transport_error", true));
                 ready_.erase(std::remove(ready_.begin(), ready_.end(), it->first),
                              ready_.end());

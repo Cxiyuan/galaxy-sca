@@ -102,6 +102,10 @@ private:
     BodyWriter(const BodyWriter&) = delete;
     BodyWriter& operator=(const BodyWriter&) = delete;
 
+#ifdef GALAXY_BODY_TEST
+    friend struct BodyWriterTestAccess;
+#endif
+
     enum FrameType : uint8_t {
         FRAME_HELLO = 1,
         FRAME_BODY_START = 2,

@@ -479,6 +479,11 @@ def main() -> int:
     for needle in ("kStartupGrace", "rt.preconnect = true",
                    "connected_once_", "P3-7"):
         require_in(writer_cc, needle, "P3-7 startup preconnect grace")
+    require_in(writer_h, "GALAXY_BODY_TEST", "P3-7 test accessor hook")
+    require_in(cmake, "galaxy_body_writer_test", "P3-7 BodyWriter behavior test")
+    require_in(cmake, "GALAXY_BODY_TEST", "P3-7 test compile definition")
+    require_in(dockerfile, "ctest --test-dir /build/body-plugin",
+               "P3-7 BodyWriter tests must run during the image build")
     require_in(body, "sub_bytes(rt$merge_buf, chunk_bytes + 1",
                "P3-24 merge buffer uses 1-based sub_bytes offset")
     # P3-4: both sensors normalize '|' so the body_id separator cannot collide.

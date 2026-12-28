@@ -23,6 +23,7 @@ RUN set -eux; \
           -DCMAKE_BUILD_TYPE=Release \
           -DBRO_PLUGIN_INSTALL_ROOT=/body-plugin-out; \
     cmake --build /build/body-plugin --parallel "$(nproc)"; \
+    ctest --test-dir /build/body-plugin --output-on-failure; \
     cmake --install /build/body-plugin; \
     test -f /body-plugin-out/Galaxy_Body/__zeek_plugin__; \
     test -f /body-plugin-out/Galaxy_Body/lib/bif/__load__.zeek; \
