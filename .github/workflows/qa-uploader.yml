@@ -1,0 +1,101 @@
+name: qa-uploader
+
+on:
+  workflow_call:
+    inputs:
+      binary-artifact:
+        description: sensor-console uploader binary artifact
+        type: string
+        default: galaxy-body-uploader-linux-amd64
+      image-artifact:
+        description: sensor-console uploader image artifact (tar/tag/id)
+        type: string
+        default: body-uploader-image
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  binary:
+    name: Body uploader binary contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download uploader binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.binary-artifact }}
+          path: ${{ runner.temp }}/uploader-binary
+
+      - name: Run binary contract
+        env:
+          MODE: binary
+          WORK: ${{ runner.temp }}/uploader-smoke-binary
+          EVIDENCE: ${{ runner.temp }}/uploader-smoke-binary/evidence
+        run: |
+          set -euo pipefail
+          bin="$(find "$RUNNER_TEMP/uploader-binary" -type f -name 'galaxy-body-uploader*' | head -n 1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          BIN="$bin" .qa/uploader-smoke.sh
+
+      - name: Upload binary evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-uploader-binary-evidence
+          path: ${{ runner.temp }}/uploader-smoke-binary/evidence
+          if-no-files-found: ignore
+
+  image:
+    name: Body uploader image contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download uploader image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.image-artifact }}
+          path: ${{ runner.temp }}/uploader-image
+
+      - name: Run image contract
+        env:
+          MODE: image
+          IMAGE_DIR: ${{ runner.temp }}/uploader-image
+          WORK: ${{ runner.temp }}/uploader-smoke-image
+          EVIDENCE: ${{ runner.temp }}/uploader-smoke-image/evidence
+        run: |
+          set -euo pipefail
+          ls -lh "$IMAGE_DIR"
+          .qa/uploader-smoke.sh
+
+      - name: Upload image evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-uploader-image-evidence
+          path: ${{ runner.temp }}/uploader-smoke-image/evidence
+          if-no-files-found: ignore
+
+  gate:
+    name: Body uploader QA gate
+    if: always()
+    needs:
+      - binary
+      - image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check upstream results
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
+            echo "One or more body uploader QA jobs failed or were cancelled." >&2
+            exit 1
+          fi
+          echo "Body uploader QA gate passed."

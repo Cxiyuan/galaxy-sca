@@ -11,8 +11,10 @@ on:
       - "sensor/interface/deploy/**"
       - ".github/workflows/sensor-console.yml"
       - ".github/workflows/qa-sensor-manager.yml"
+      - ".github/workflows/qa-uploader.yml"
       - ".qa/console-*.sh"
       - ".qa/console-e2e/**"
+      - ".qa/uploader-smoke.sh"
       - ".qa/fake-collector.sh"
       - ".qa/job-status.py"
       - ".qa/golangci.yml"
@@ -26,8 +28,10 @@ on:
       - "sensor/interface/deploy/**"
       - ".github/workflows/sensor-console.yml"
       - ".github/workflows/qa-sensor-manager.yml"
+      - ".github/workflows/qa-uploader.yml"
       - ".qa/console-*.sh"
       - ".qa/console-e2e/**"
+      - ".qa/uploader-smoke.sh"
       - ".qa/fake-collector.sh"
       - ".qa/job-status.py"
       - ".qa/golangci.yml"
@@ -163,6 +167,7 @@ jobs:
         with:
           context: sensor
           file: sensor/console/deploy/uploader/Dockerfile
+          push: false
           load: true
           tags: galaxy-body-uploader:ci
           cache-from: type=gha,scope=sensor-uploader
@@ -189,6 +194,88 @@ jobs:
             sensor/dist/body-uploader-image/body-uploader-image.tar
             sensor/dist/body-uploader-image/image-tag.txt
             sensor/dist/body-uploader-image/image-id.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  qa-uploader:
+    name: Body uploader QA gate
+    needs: [test, uploader-image]
+    uses: ./.github/workflows/qa-uploader.yml
+    with:
+      binary-artifact: galaxy-body-uploader-linux-amd64
+      image-artifact: body-uploader-image
+
+  publish-uploader:
+    name: Publish QA-approved body uploader image
+    if: github.event_name != 'pull_request'
+    needs: [uploader-image, qa-uploader]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - name: Download QA-approved image
+        uses: actions/download-artifact@v4
+        with:
+          name: body-uploader-image
+          path: ${{ runner.temp }}/uploader-publish
+
+      - name: Load and verify QA-approved image
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/uploader-publish"
+          tar="$(find "$dir" -type f -name 'body-uploader-image.tar' | head -n 1)"
+          tag="$(find "$dir" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          build_id="$(find "$dir" -type f -name 'image-id.txt' -exec cat {} \; | head -n 1)"
+          test -n "$tar"
+          test -n "$tag"
+          test -n "$build_id"
+          docker load -i "$tar"
+          loaded_id="$(docker image inspect --format '{{.Id}}' "$tag")"
+          test "$loaded_id" = "$build_id"
+          printf 'LOCAL_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push QA-approved image
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/galaxy-sca/galaxy-body-uploader"
+          sha_tag="${image}:sha-${GITHUB_SHA:0:12}"
+          tags="$sha_tag"
+          docker tag "$LOCAL_TAG" "$sha_tag"
+          if [ "$REF" = "refs/heads/${DEFAULT_BRANCH}" ]; then
+            latest_tag="${image}:latest"
+            docker tag "$LOCAL_TAG" "$latest_tag"
+            tags="$tags $latest_tag"
+          fi
+          for target in $tags; do
+            docker push "$target"
+          done
+          mkdir -p dist
+          {
+            printf 'image: %s\n' "$image"
+            printf 'tags:\n%s\n' "$tags"
+          } > dist/sensor-uploader-image-digest.txt
+          cat dist/sensor-uploader-image-digest.txt
+
+      - name: Upload image digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: sensor-uploader-image-digest
+          path: sensor/dist/sensor-uploader-image-digest.txt
           if-no-files-found: error
           retention-days: 7
 
