@@ -194,6 +194,16 @@ export {
 		cl_seen: bool &default=F;
 		cl_last: count &default=0;
 		cl_count: count &default=0;
+		# Effective analyzer content_length evidence (CL token and/or 206
+		# Content-Range).  eff_len mirrors Zeek's content_length, which may be
+		# max(CL, range_length); cr_invalid marks a malformed/unsupported
+		# range so framing cannot be trusted.
+		eff_seen: bool &default=F;
+		eff_len: count &default=0;
+		cr_seen: bool &default=F;
+		cr_valid: bool &default=F;
+		cr_invalid: bool &default=F;
+		cr_length: count &default=0;
 		hdr_total: count &default=0;          # 未被 cap 截断的顶层 initial 头数
 		hdr_count: count &default=0;          # 仅顶层 initial 头（旧字段）
 		hdr_counts: table[string] of count &default=table();
@@ -217,6 +227,22 @@ export {
 		hash_finished: bool &default=F;
 		sha256: string &optional;
 		trailer_seen: bool &default=F;
+	};
+
+	## Internal result of the decimal int64 prefix parser (std::from_chars).
+	type AtoiInt64: record {
+		ok: bool &default=F;
+		negative: bool &default=F;
+		value: count &default=0;
+	};
+
+	## Internal result of Content-Range parsing.  valid means range_length is
+	## usable; invalid flags any Zeek-weird case (including a valid range with
+	## an invalid instance length) for framing_unverified.
+	type ContentRangeParse: record {
+		valid: bool &default=F;
+		invalid: bool &default=F;
+		length: count &default=0;
 	};
 
 	type AuthInfo: record {
@@ -380,8 +406,10 @@ export {
 		resp_header_bytes: count &log &optional;
 		req_body_len_declared: count &log &optional;
 		resp_body_len_declared: count &log &optional;
-		# *_len_wire：优先取声明的 Content-Length；无 CL 且无 Transfer-Encoding
-		# 时用交付长度近似。chunked/压缩的 wire 长度事件层无法精确还原，留空。
+		# *_len_wire：优先取分析器有效 content_length（CL；206 为
+		# max(CL, range_length)；无 CL 的 206 取 range_length）；无 CL/range
+		# 且无 Transfer-Encoding 时用交付长度近似。chunked/压缩的 wire 长度
+		# 事件层无法精确还原，留空。
 		req_body_len_wire: count &log &optional;
 		resp_body_len_wire: count &log &optional;
 		# *_len_decoded 来自 http_message_stat.body_length（top-level 视角：
@@ -927,22 +955,31 @@ function mime_first_token(value: string): string
 	return "";
 	}
 
-# util::atoi_n<int64_t>() + HTTP.cc 的 n >= 0 检查，归一为 count 返回值：
-# 失败（invalid_argument/result_out_of_range）与负值最终都是 content_length=0。
-function mime_atoi_n_int64(tok: string): count
+# std::from_chars<int64_t> 语义的十进制前缀解析。溢出/无数字/非十进制前缀
+# 返回 ok=false；负号单独记录，由调用方决定（CL 拒绝负值，Content-Range
+# 也拒绝负值）。负向 INT64_MIN 的绝对值会在这里被判为溢出，但所有调用方
+# 都不接受负值，最终行为仍与 Zeek 的 n>=0 检查一致。
+function mime_parse_int64(tok: string): AtoiInt64
 	{
+	local out: AtoiInt64;
 	local end = |tok|;
 	if ( end == 0 )
-		return 0;
+		return out;
+
+	local i: count = 0;
+	local neg = F;
 	if ( tok[0] == "-" )
-		# atoi_n 可能成功但 HTTP.cc 随后拒绝 n < 0。
-		return 0;
-	if ( tok[0] < "0" || tok[0] > "9" )
+		{
+		neg = T;
+		i = 1;
+		if ( i >= end )
+			return out;
+		}
+	if ( tok[i] < "0" || tok[i] > "9" )
 		# std::from_chars 不接受 '+' 或其他前缀。
-		return 0;
+		return out;
 
 	local acc: count = 0;
-	local i: count = 0;
 	while ( i < end )
 		{
 		local ch = tok[i];
@@ -952,12 +989,108 @@ function mime_atoi_n_int64(tok: string): count
 
 		local d = to_count(ch);
 		if ( acc > (mime_int64_max - d) / 10 )
-			# result_out_of_range：整个 atoi_n 失败，HTTP.cc 置 0。
-			return 0;
+			# result_out_of_range：整个 atoi_n 失败。
+			return out;
 		acc = acc * 10 + d;
 		i += 1;
 		}
-	return acc;
+	out$ok = T;
+	out$value = acc;
+	# std::from_chars 把 "-0" 解析成 0，HTTP.cc 的 n>=0 与 Content-Range 的
+	# f<0 检查都不会把它当负值。
+	out$negative = neg && acc != 0;
+	return out;
+	}
+
+# util::atoi_n<int64_t>() + HTTP.cc 的 n >= 0 检查，归一为 count 返回值：
+# 失败（invalid_argument/result_out_of_range）与负值最终都是 content_length=0。
+function mime_atoi_n_int64(tok: string): count
+	{
+	local parsed = mime_parse_int64(tok);
+	if ( ! parsed$ok || parsed$negative )
+		return 0;
+	return parsed$value;
+	}
+
+# MIME_get_token() 之后的剩余字符串（MIME_Header::get_value_after_token）。
+function mime_after_first_token(value: string): string
+	{
+	local end = |value|;
+	local i = mime_skip_lws_comments(value, 0);
+	while ( i < end )
+		{
+		if ( mime_is_token_char(value[i]) )
+			{
+			local j = i + 1;
+			while ( j < end && mime_is_token_char(value[j]) )
+				j += 1;
+			return sub_bytes(value, j, end - j);
+			}
+
+		local skipped = mime_skip_lws_comments(value, i);
+		i = ( skipped > i ) ? skipped : i + 1;
+		}
+	return "";
+	}
+
+# HTTP.cc 206 Content-Range: bytes first-last/instance。返回可用的
+# range_length=last-first+1；范围本身非法时 valid=false 且 invalid=true；
+# range 可用但 instance 非法（含负值/空值）时 valid=true、invalid=true，
+# 保留 range 长度但让调用方置 framing_unverified。instance="*" 合法。
+function parse_content_range_length(value: string): ContentRangeParse
+	{
+	local out: ContentRangeParse;
+	# HTTP.cc 用 std::string 精确比较 byte unit，大小写敏感。
+	if ( mime_first_token(value) != "bytes" )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	# HTTP.cc 只删除空格，不删除 tab。
+	local rest = gsub(mime_after_first_token(value), / /, "");
+	local slash = split_string1(rest, /\//);
+	if ( |slash| < 2 )
+		{
+		out$invalid = T;
+		return out;
+		}
+	local spec = slash[0];
+	local instance = slash[1];
+	local dash = split_string1(spec, /-/);
+	if ( |dash| < 2 )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	local first = mime_parse_int64(dash[0]);
+	local last = mime_parse_int64(dash[1]);
+	if ( ! first$ok || ! last$ok || first$negative || last$negative ||
+	     last$value < first$value )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	# HTTP.cc: (last-first) > INT64_MAX-1 视为 overflow（保证 +1 安全）。
+	local span = last$value - first$value;
+	if ( span > mime_int64_max - 1 )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	out$valid = T;
+	out$length = span + 1;
+
+	if ( instance != "*" )
+		{
+		local inst = mime_parse_int64(instance);
+		if ( ! inst$ok || inst$negative )
+			out$invalid = T;
+		}
+	return out;
 	}
 
 function has_decoding_ce_value(value: string): bool
@@ -1009,11 +1142,18 @@ function dir_no_body(rec: HTTP::Info, is_orig: bool): bool
 		return F;
 	if ( ! rec?$status_code )
 		return F;
-	if ( rec$status_code == 101 || rec$status_code == 204 ||
-	     rec$status_code == 304 || rec$status_code == 205 )
+	# Zeek 9.0.2 HTTP_Analyzer::ExpectReplyMessageBody(): HEAD, all 1xx,
+	# 204 and 304 have no message body.  205 is NOT in that set; it must go
+	# through normal body/framing evaluation.
+	if ( is_1xx(rec$status_code) || rec$status_code == 204 ||
+	     rec$status_code == 304 )
 		return T;
 	if ( rec?$method && to_lower(rec$method) == "head" )
 		return T;
+	# RFC 9110 §9.3.6: a 2xx response to CONNECT establishes a tunnel and
+	# carries no HTTP message body; tunnel bytes are not HTTP body.  Zeek's
+	# ExpectReplyMessageBody() does not encode this transport-level switch,
+	# so this is an intentional RFC-level override (not analyzer parity).
 	if ( rec?$method && to_lower(rec$method) == "connect" &&
 	     rec$status_code >= 200 && rec$status_code < 300 )
 		return T;
@@ -1022,9 +1162,10 @@ function dir_no_body(rec: HTTP::Info, is_orig: bool): bool
 
 function declared_content_length(d: DirState): count
 	{
-	# Prefer uncapped framing evidence recorded by http_header.
-	if ( d$cl_seen )
-		return d$cl_last;
+	# Prefer uncapped analyzer-equivalent evidence: a CL token and/or 206
+	# Content-Range already folded into eff_len.
+	if ( d$eff_seen )
+		return d$eff_len;
 
 	local out = 0;
 	for ( i in hdr_vals(d, "CONTENT-LENGTH") )
@@ -1056,6 +1197,10 @@ function dir_declared_short(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 	# Clean FIN can still make Zeek report interrupted=F/gap=0 even when the
 	# declared body was short or absent. Do not trust stat alone for CL>0.
 	if ( dir_no_body(rec, is_orig) )
+		return F;
+	# A malformed 206 Content-Range is a framing-unverified condition; do not
+	# derive a possibly false short/complete verdict from it.
+	if ( d$cr_invalid )
 		return F;
 
 	local cl = declared_content_length(d);
@@ -1110,7 +1255,7 @@ function dir_expects_body(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 
 	if ( d$body_seen )
 		return T;
-	if ( d$cl_seen && d$cl_last > 0 )
+	if ( d$eff_seen && d$eff_len > 0 )
 		return T;
 	if ( has_positive_content_length(hdr_vals(d, "CONTENT-LENGTH")) )
 		return T;
@@ -1141,6 +1286,8 @@ function dir_body_complete(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 			return T;
 		if ( dir_declared_short(rec, d, is_orig) )
 			return F;
+		if ( d$cr_invalid )
+			return F;
 		if ( has_decoding_content_encoding(d) )
 			return F;
 		if ( has_te(d) )
@@ -1157,14 +1304,17 @@ function dir_body_complete(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 		{
 		if ( ! rec?$status_code )
 			return F;
+		# 100/103 do not belong to the final transaction body; 101 is the
+		# final Upgrade response and remains no-body via dir_no_body().
+		if ( is_1xx(rec$status_code) && rec$status_code != 101 )
+			return F;
 		if ( dir_no_body(rec, is_orig) )
 			return T;
-		# 100/103 do not belong to the final transaction body.
-		if ( is_1xx(rec$status_code) )
-			return F;
 		}
 
 	if ( dir_declared_short(rec, d, is_orig) )
+		return F;
+	if ( d$cr_invalid )
 		return F;
 	if ( has_decoding_content_encoding(d) )
 		return F;
@@ -1763,9 +1913,10 @@ function prepare_l1(rec: HTTP::Info, st: TxnState)
 	if ( has_hdr(resp, "SERVER") )
 		rec$server_header = first_hdr(resp, "SERVER");
 
-	# 重复 Content-Length 在分析器里是后值覆盖；L1 单值字段跟随该语义。
-	if ( req$cl_seen )
-		rec$content_length_req = req$cl_last;
+	# 重复 Content-Length 在分析器里是后值覆盖；206 时分析器还会把有效
+	# content_length 取 max(CL, range_length)。L1 单值字段跟随该有效值。
+	if ( req$eff_seen )
+		rec$content_length_req = declared_content_length(req);
 	else
 		{
 		local clv = hdr_vals(req, "CONTENT-LENGTH");
@@ -1776,8 +1927,8 @@ function prepare_l1(rec: HTTP::Info, st: TxnState)
 			}
 		}
 
-	if ( resp$cl_seen )
-		rec$content_length_resp = resp$cl_last;
+	if ( resp$eff_seen )
+		rec$content_length_resp = declared_content_length(resp);
 	else
 		{
 		local clvr = hdr_vals(resp, "CONTENT-LENGTH");
@@ -1903,10 +2054,10 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		e$resp_header_bytes = resp$header_bytes;
 
 	local req_cl_value = declared_content_length(req);
-	# P1-2: only a CL header whose value produced a MIME token gives the
-	# analyzer a declared length.  An empty/no-token CL stays header-presence
-	# evidence (cl_te/duplicate), not a declared 0.
-	if ( req$cl_seen )
+	# P1-2: declared length exists only when the analyzer accepted a CL token
+	# (or a 206 Content-Range contributed an effective length).  Empty/no-token
+	# CL stays header-presence evidence, not a declared 0.
+	if ( req$eff_seen )
 		{
 		e$req_body_len_declared = req_cl_value;
 		# CL is not a trustworthy wire length when TE is also present.
@@ -1914,7 +2065,7 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 			e$req_body_len_wire = req_cl_value;
 		}
 	local resp_cl_value = declared_content_length(resp);
-	if ( resp$cl_seen )
+	if ( resp$eff_seen )
 		{
 		e$resp_body_len_declared = resp_cl_value;
 		if ( ! has_te(resp) )
@@ -1922,13 +2073,13 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		}
 
 	# 没有任何 CL 头、且无 TE/解码 CE 时，交付长度才可近似 wire；压缩/分块
-	# 不猜。空 token 的 CL 仍算“存在 CL 头”：declared 由 cl_seen 守门（字段
+	# 不猜。空 token 的 CL 仍算“存在 CL 头”：declared 由 eff_seen 守门（字段
 	# 缺失），这里也不能回退写 wire（cl_count 在 cap 前无条件计数）。
-	if ( req$cl_count == 0 && ! has_te(req) &&
-	     ! has_decoding_content_encoding(req) && req?$body_len )
+	if ( ! req$eff_seen && req$cl_count == 0 && ! req$cr_seen &&
+	     ! has_te(req) && ! has_decoding_content_encoding(req) && req?$body_len )
 		e$req_body_len_wire = req$body_len;
-	if ( resp$cl_count == 0 && ! has_te(resp) &&
-	     ! has_decoding_content_encoding(resp) && resp?$body_len )
+	if ( ! resp$eff_seen && resp$cl_count == 0 && ! resp$cr_seen &&
+	     ! has_te(resp) && ! has_decoding_content_encoding(resp) && resp?$body_len )
 		e$resp_body_len_wire = resp$body_len;
 
 	if ( req?$body_len )
@@ -2261,16 +2412,18 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 	     (has_te(req) || has_decoding_content_encoding(req)) )
 		add_flag(flags, "req_body_framing_unverified");
 	if ( ! dir_no_body(rec, F) &&
-	     (has_te(resp) || has_decoding_content_encoding(resp)) )
+	     (has_te(resp) || has_decoding_content_encoding(resp) ||
+	      resp$cr_invalid) )
 		add_flag(flags, "resp_body_framing_unverified");
 	# P1-2: framing evidence follows the analyzer's accepted CL token, not
 	# mere header presence.  An empty/no-token CL does not declare a length,
-	# so the body remains close-delimited evidence.
+	# so the body remains close-delimited evidence.  A valid 206 Content-Range
+	# supplies a length, so it is not close-delimited either.
 	if ( req$body_seen && ! req$cl_seen && ! has_te(req) &&
 	     ! has_decoding_content_encoding(req) )
 		add_flag(flags, "req_body_close_delimited");
-	if ( resp$body_seen && ! resp$cl_seen && ! has_te(resp) &&
-	     ! has_decoding_content_encoding(resp) )
+	if ( resp$body_seen && ! resp$cl_seen && ! resp$cr_valid &&
+	     ! has_te(resp) && ! has_decoding_content_encoding(resp) )
 		add_flag(flags, "resp_body_close_delimited");
 	if ( st$auth_present )
 		add_flag(flags, "auth_present");
@@ -2679,9 +2832,50 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 			d$cl_count += 1;
 			if ( is_content_length_value(value) )
 				{
+				local parsed = mime_parse_int64(mime_first_token(value));
 				d$cl_seen = T;
-				d$cl_last = parse_content_length(value);
+				if ( parsed$ok && ! parsed$negative )
+					{
+					d$cl_last = parsed$value;
+					d$eff_seen = T;
+					d$eff_len = d$cl_last;
+					# HTTP.cc: on a 206 after a valid Content-Range,
+					# content_length = max(CL, range_length).
+					if ( d$cr_valid && d$cr_length > d$eff_len )
+						d$eff_len = d$cr_length;
+					}
+				else
+					{
+					# HTTP.cc bad-CL branch: content_length=0; unlike the
+					# valid branch it does not re-apply the range maximum.
+					d$cl_last = 0;
+					d$eff_seen = T;
+					d$eff_len = 0;
+					}
 				}
+			}
+		if ( ! is_orig && uname == "CONTENT-RANGE" &&
+		     info?$status_code && info$status_code == 206 )
+			{
+			d$cr_seen = T;
+			local cr = parse_content_range_length(value);
+			if ( cr$valid )
+				{
+				d$cr_valid = T;
+				d$cr_length = cr$length;
+				if ( d$eff_seen && d$eff_len > 0 )
+					{
+					if ( cr$length > d$eff_len )
+						d$eff_len = cr$length;
+					}
+				else
+					{
+					d$eff_seen = T;
+					d$eff_len = cr$length;
+					}
+				}
+			if ( cr$invalid )
+				d$cr_invalid = T;
 			}
 		}
 
