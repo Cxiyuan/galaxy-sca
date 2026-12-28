@@ -44,6 +44,9 @@ require_line .github/workflows/sensor-interface.yml \
 require_line .github/workflows/sensor-console.yml \
   "uses: ./.github/workflows/qa-sensor-manager.yml" \
   "console must call qa-sensor-manager"
+require_line .github/workflows/sensor-console.yml \
+  "uses: ./.github/workflows/qa-uploader.yml" \
+  "console must call qa-uploader"
 require_line .github/workflows/sensor-zeek.yml \
   "uses: ./.github/workflows/qa-zeek.yml" \
   "Zeek must call qa-zeek"
@@ -64,6 +67,12 @@ require_line .github/workflows/sensor-console.yml \
 require_line .github/workflows/sensor-console.yml \
   "name: galaxy-console-web-dist" \
   "console web artifact name changed"
+require_line .github/workflows/sensor-console.yml \
+  "name: galaxy-body-uploader-linux-amd64" \
+  "body uploader binary artifact name changed"
+require_line .github/workflows/sensor-console.yml \
+  "name: body-uploader-image" \
+  "body uploader image artifact name changed"
 require_line .github/workflows/sensor-zeek.yml \
   "name: zeek-image" \
   "Zeek artifact must be zeek-image"
@@ -125,9 +134,15 @@ for file in sensor-suricata.yml sensor-suricata-rules.yml; do
     '^[[:space:]]*needs:[[:space:]]*\[build, qa\]' \
     "$file publish must depend on qa"
 done
+require_line .github/workflows/sensor-console.yml \
+  "push: false" \
+  "sensor-console uploader image build must not push before QA"
+require_regex .github/workflows/sensor-console.yml \
+  '^[[:space:]]*needs:[[:space:]]*\[uploader-image, qa-uploader\]' \
+  "uploader publish must depend on qa-uploader"
 
 echo "== QA workflows are reusable and module-scoped =="
-for file in qa-go-control.yml qa-sensor-manager.yml qa-zeek.yml qa-suricata.yml; do
+for file in qa-go-control.yml qa-sensor-manager.yml qa-uploader.yml qa-zeek.yml qa-suricata.yml; do
   require_line ".github/workflows/$file" "workflow_call:" \
     "$file must be a reusable workflow"
 done
@@ -136,7 +151,7 @@ require_line .github/workflows/qa-static.yml \
   "qa-static must run on pull_request"
 
 echo "== QA workflows do not build or publish products =="
-for file in qa-go-control.yml qa-sensor-manager.yml qa-zeek.yml qa-suricata.yml; do
+for file in qa-go-control.yml qa-sensor-manager.yml qa-uploader.yml qa-zeek.yml qa-suricata.yml; do
   if grep -Eq '^[[:space:]]*(go build|docker build|docker push|npm run build)' \
       ".github/workflows/$file"; then
     fail "$file must not build or publish product artifacts"
@@ -156,6 +171,7 @@ bad = []
 for name in (
     "qa-go-control.yml",
     "qa-sensor-manager.yml",
+    "qa-uploader.yml",
     "qa-zeek.yml",
     "qa-suricata.yml",
 ):
