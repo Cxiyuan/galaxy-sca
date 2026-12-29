@@ -189,6 +189,24 @@ printf '%s' "$capture_norm" | grep -Fq '$path="capture_loss"' \
 printf '%s' "$capture_norm" | grep -Fq 'use_json"]="F"' \
   || fail "capture-loss filter must force TSV output (use_json = F)"
 
+echo "== galaxy L1 load order =="
+galaxy_http=sensor/docker/zeek/scripts/galaxy-http.zeek
+galaxy_1xx=sensor/docker/zeek/scripts/galaxy-http-1xx.zeek
+test -f "$galaxy_1xx" || fail "missing $galaxy_1xx"
+grep -q '^@load ./galaxy-http-1xx$' "$sensor_zeek" \
+  || fail "sensor.zeek does not load galaxy-http-1xx after header-names"
+galaxy_line="$(grep -n '^@load ./galaxy-http$' "$sensor_zeek" | head -n 1 | cut -d: -f1 || true)"
+header_line="$(grep -n '^@load policy/protocols/http/header-names$' "$sensor_zeek" | head -n 1 | cut -d: -f1 || true)"
+onexx_line="$(grep -n '^@load ./galaxy-http-1xx$' "$sensor_zeek" | head -n 1 | cut -d: -f1 || true)"
+if [ -z "$galaxy_line" ] || [ -z "$header_line" ] || [ -z "$onexx_line" ] \
+   || [ "$galaxy_line" -ge "$header_line" ] || [ "$header_line" -ge "$onexx_line" ]; then
+  fail "sensor.zeek load order must be galaxy-http < header-names < galaxy-http-1xx (got ${galaxy_line:-missing}/${header_line:-missing}/${onexx_line:-missing})"
+fi
+if grep -n '\$server_header_names' "$galaxy_http" \
+   | grep -v '^[0-9]*:[[:space:]]*#' >/dev/null; then
+  fail "galaxy-http.zeek must not access \$server_header_names before header-names declares it"
+fi
+
 echo "== community-id is opt-in =="
 if grep -Eq '^[[:space:]]*@load[[:space:]]+policy/protocols/conn/community-id-logging([[:space:]]|$)' "$sensor_zeek"; then
   fail "sensor.zeek must not load community-id unconditionally"
