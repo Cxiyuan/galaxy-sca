@@ -69,16 +69,15 @@ module GalaxyHTTP;
 
 export {
 	## 站点/传感器标识；多传感器必须使其全局唯一，否则 tx_key 会碰撞。
-	## 不要使用 ':'（tx_key 以 ':' 分隔）。采集器当前不注入该环境变量，
-	## 部署侧可通过环境变量 GALAXY_SENSOR_ID 或站点脚本 redef
-	## GalaxyHTTP::sensor_id 设置。未设置时 zeek_init 回退为
-	## "<HOSTNAME>/<Cluster::node>"（HOSTNAME 是容器 UID，避免不同传感器都叫
-	## worker-1 时碰撞）；两者都为空则 "unknown"。注意：容器重建会改变该回退值，
-	## 生产部署应显式设置 GALAXY_SENSOR_ID。
+	## 不要使用 ':'（tx_key 以 ':' 分隔）。部署必须显式注入
+	## GALAXY_SENSOR_ID（或站点脚本同时 redef GalaxyHTTP/GalaxyBody 的同值）。
+	## 未设置时保持确定性的 sensor_id=""，初始化后报一次 Reporter::error，
+	## 不派生 host；Flink 用空 sensor_id 隔离 HTTP 行。GalaxyBody 在同样
+	## 条件下 fail-closed（停用 body 采集），base http.log 仍保留。
 	global sensor_id: string = getenv("GALAXY_SENSOR_ID") &redef;
 
 	## 字段/Schema 版本，供 Flink 回放与演进。
-	const schema_version: string = "galaxy-http-p0-2" &redef;
+	const schema_version: string = "galaxy-http-p0-3" &redef;
 
 	## 请求/响应 body 前缀上限（P0 兼容模式；全量 body 属于 P1 http_body_chunk）。
 	const req_body_prefix_cap: count = 4096 &redef;
@@ -186,7 +185,44 @@ export {
 		block_counts: table[string] of count &default=table();
 		hdr_written: count &default=0;
 		hdr_truncated: bool &default=F;
-		hdr_count: count &default=0;          # 仅顶层 initial 头
+		# Framing evidence is recorded before the row/value caps so a late
+		# TE/CE/CL cannot be hidden by max_header_rows_per_dir/max_header_values.
+		te_seen: bool &default=F;
+		te_first: string &optional;
+		ce_decoding_seen: bool &default=F;
+		ce_first: string &optional;
+		cl_seen: bool &default=F;
+		cl_last: count &default=0;
+		cl_count: count &default=0;
+		## Last non-empty CL token was invalid/negative.  Combined with a
+		## valid Content-Range this is a header-order-dependent
+		## HTTP.cc ambiguity; complete/short verdicts become conservative.
+		cl_last_bad: bool &default=F;
+		# Effective analyzer content_length evidence (CL token and/or 206
+		# Content-Range).  eff_len follows HTTP.cc header order: valid CL takes
+		# max(current, range_length), CR with no positive length supplies
+		# range_length, but a later invalid/negative CL resets eff_len to 0
+		# without re-applying the range maximum.  cr_invalid marks a malformed/
+		# unsupported range so framing cannot be trusted.
+		eff_seen: bool &default=F;
+		eff_len: count &default=0;
+		cr_seen: bool &default=F;
+		cr_valid: bool &default=F;
+		cr_invalid: bool &default=F;
+		cr_length: count &default=0;
+		## Zeek HTTP_range_not_matching_len; top-level initial headers only.
+		## Multipart/byteranges part headers are not folded into this flag.
+		## Conditions match HTTP.cc:
+		## - CL after CR: a valid CL token (including numeric 0) != the current
+		##   valid range -> set;
+		## - CR after CL: only when current effective length > 0 and != range
+		##   -> set;
+		## - bad/empty/no-token CL never sets it.  A bad non-empty token after
+		##   CR resets eff_len to 0 (not max(CL, range)); see
+		##   dir_content_range_ambiguous.
+		cr_mismatch: bool &default=F;
+		hdr_total: count &default=0;          # 未被 cap 截断的顶层 initial 头数
+		hdr_count: count &default=0;          # 仅顶层 initial 头（旧字段）
 		hdr_counts: table[string] of count &default=table();
 		hdr_dup_names: vector of string &default=vector();
 		hdr_dup_count: count &default=0;
@@ -208,6 +244,22 @@ export {
 		hash_finished: bool &default=F;
 		sha256: string &optional;
 		trailer_seen: bool &default=F;
+	};
+
+	## Internal result of the decimal int64 prefix parser (std::from_chars).
+	type AtoiInt64: record {
+		ok: bool &default=F;
+		negative: bool &default=F;
+		value: count &default=0;
+	};
+
+	## Internal result of Content-Range parsing.  valid means range_length is
+	## usable; invalid flags any Zeek-weird case (including a valid range with
+	## an invalid instance length) for framing_unverified.
+	type ContentRangeParse: record {
+		valid: bool &default=F;
+		invalid: bool &default=F;
+		length: count &default=0;
 	};
 
 	type AuthInfo: record {
@@ -295,6 +347,10 @@ export {
 		version_req: string &log &optional;
 		version_resp: string &log &optional;
 		content_type_req: string &log &optional;
+		## content_length_req/resp 同语义：最后一条带非空 MIME token 的 CL 头
+		## （每条取 MIME 首 token 的值）；非空非法/负值置 0；空/无 token CL
+		## 不落盘（无 CL 时字段缺失）；206 Content-Range 不参与。206 effective
+		## 长度只在 ext 的 *_body_len_declared/wire。
 		content_length_req: count &log &optional;
 		transfer_encoding_req: string &log &optional;
 		content_encoding_req: string &log &optional;
@@ -312,6 +368,8 @@ export {
 		ttfb_final_ms: double &log &optional;  # 最终响应行 - 请求行
 		tx_ms: double &log &optional;
 		ttlb_ms: double &log &optional;        # 末字节 - 请求行，与 tx_ms 同值
+		# 谨慎语义：true 仅表示 stat 未报 interrupted/gap、声明 CL 已满足、
+		# 且无 TE/gzip/deflate 等无法从事件层证明的 framing；不是通用 framing 完整证明。
 		body_complete: bool &log &optional;
 		info_responses: vector of string &log &optional;
 		req_body_sha256: string &log &optional;
@@ -367,10 +425,16 @@ export {
 		resp_header_rows: count &log &optional;
 		req_header_bytes: count &log &optional;
 		resp_header_bytes: count &log &optional;
+		# *_body_len_declared 来自分析器 effective content_length，不是原始 CL
+		# 头值：普通为 CL token；206 一般为 max(CL, range_length) 或
+		# range-only。但若 CR 之后又出现非空非法/负值 CL，effective 会按头序
+		# 重置为 0（不是恒取 max）；见 dir_content_range_ambiguous。
 		req_body_len_declared: count &log &optional;
 		resp_body_len_declared: count &log &optional;
-		# *_len_wire：优先取声明的 Content-Length；无 CL 且无 Transfer-Encoding
-		# 时用交付长度近似。chunked/压缩的 wire 长度事件层无法精确还原，留空。
+		# *_len_wire：优先取分析器有效 content_length（CL；206 为
+		# max(CL, range_length)；无 CL 的 206 取 range_length；CR 后接非空
+		# 非法/负值 CL 时重置为 0）；无 CL/range 且无 Transfer-Encoding 时用
+		# 交付长度近似。chunked/压缩的 wire 长度事件层无法精确还原，留空。
 		req_body_len_wire: count &log &optional;
 		resp_body_len_wire: count &log &optional;
 		# *_len_decoded 来自 http_message_stat.body_length（top-level 视角：
@@ -384,8 +448,14 @@ export {
 		resp_interrupted: bool &log &optional;
 		req_content_gap: count &log &optional;
 		resp_content_gap: count &log &optional;
+		# 同 L1 body_complete 的谨慎语义；TE/CE 不可证明时为 false，
+		# 并配合 *_body_framing_unverified / *_body_partial / *_body_declared_short。
 		req_body_complete: bool &log &optional;
 		resp_body_complete: bool &log &optional;
+		# L1 HTTP::Info owns the canonical body hashes; mirror them in ext for
+		# Flink consumers that build the §3.11.17 ext schema directly.
+		req_body_sha256: string &log &optional;
+		resp_body_sha256: string &log &optional;
 		req_headers_truncated: bool &log &optional;
 		resp_headers_truncated: bool &log &optional;
 		# P0 只落 body 前缀；*_body_truncated 表示存储前缀被截断。
@@ -481,12 +551,16 @@ export {
 		set_cookie_count: count &log &optional;
 
 		# ---- 廉价检测标记 ----
+		# 开放枚举：消费方不得因未知 token 丢弃整行。206 Content-Range 的
+		# resp_content_range_mismatch / resp_content_range_ambiguous 只覆盖
+		# top-level initial headers；multipart/byteranges 子 part 不在其中。
 		suspicious_flags: vector of string &log &optional;
 		http_events: vector of string &log &optional;
 	};
 
 	type HeaderInfo: record {
 		ts: time &log;
+		schema_version: string &log &optional;
 		uid: string &log;
 		trans_depth: count &log;
 		tx_key: string &log;
@@ -593,17 +667,41 @@ function entity_info(c: connection, is_orig: bool): HTTP::Info
 function migrate_entity_state(src: HTTP::Info, dst: HTTP::Info, is_orig: bool)
 	{
 	# base entities.zeek increments orig/resp_mime_depth and replaces
-	# current_entity on the phantom Info. Move that state back to the original
-	# transaction so multipart part headers/trailers keep the real tx_key.
+	# current_entity on the phantom Info. A phantom starts at 0, so merge the
+	# delta into the original accumulated count instead of overwriting it.
 	if ( is_orig )
-		dst$orig_mime_depth = src$orig_mime_depth;
+		dst$orig_mime_depth += src$orig_mime_depth;
 	else
-		dst$resp_mime_depth = src$resp_mime_depth;
+		dst$resp_mime_depth += src$resp_mime_depth;
 
+	# Only overwrite when the phantom actually carries an entity. Do not erase
+	# the original transaction's current_entity just because the phantom lacks it.
 	if ( src?$current_entity )
 		dst$current_entity = src$current_entity;
-	else if ( dst?$current_entity )
-		delete dst$current_entity;
+
+	# Preserve base scalar headers/state that base main may have written on the
+	# phantom between the original flush and this part/trailer header.
+	if ( src?$host && ! dst?$host )
+		dst$host = src$host;
+	if ( src?$referrer && ! dst?$referrer )
+		dst$referrer = src$referrer;
+	if ( src?$origin && ! dst?$origin )
+		dst$origin = src$origin;
+	if ( src?$user_agent && ! dst?$user_agent )
+		dst$user_agent = src$user_agent;
+	if ( src?$username && ! dst?$username )
+		dst$username = src$username;
+	if ( src?$password && ! dst?$password )
+		dst$password = src$password;
+	if ( src$range_request )
+		dst$range_request = T;
+	if ( src?$proxied )
+		{
+		if ( ! dst?$proxied )
+			dst$proxied = set();
+		for ( p in src$proxied )
+			add dst$proxied[p];
+		}
 	}
 
 function entity_dir_state(c: connection, is_orig: bool): DirState
@@ -768,6 +866,288 @@ function has_hdr(d: DirState, n: string): bool
 	return n in d$hdr_counts;
 	}
 
+function has_te(d: DirState): bool
+	{
+	return d$te_seen || has_hdr(d, "TRANSFER-ENCODING");
+	}
+
+function has_cl(d: DirState): bool
+	{
+	# Header presence, independent of token validity and of the 256-row cap:
+	# cl_count is recorded in the pre-cap framing block.
+	return d$cl_count > 0;
+	}
+
+# ---------------------------------------------------------------------------
+# MIME token / Content-Length 解析（Zeek v9.0.2 语义移植）
+#
+# HTTP 分析器解析 CL/CE 时使用 MIME_Header::get_value_token()：
+# MIME_get_token() 先跳过 LWS 与 RFC 822 注释（支持嵌套与反斜杠转义，
+# 未闭合注释消费剩余全部），再取最长 token 字符段；Content-Length 再用
+# util::atoi_n<int64_t>()（std::from_chars 语义）解析十进制前缀：允许可选
+# '-'、不接受 '+'、遇第一个非数字停止、溢出即失败。HTTP.cc 对“无 token”的
+# CL 头不更新 content_length，对非空但 atoi 失败或负值的 token 置 0。
+# 不要改回 gsub/split 近似：注释嵌套/转义、反引号/花括号 token 和 int64
+# 溢出都会产生与 Zeek 分析器不一致的结果。
+# ---------------------------------------------------------------------------
+
+# max int64_t；用于复现 std::from_chars 的 result_out_of_range。
+const mime_int64_max: count = 9223372036854775807;
+
+function mime_is_lws(ch: string): bool
+	{
+	# MIME.cc is_lws(): 只有 SP 和 HT。
+	return ch == " " || ch == "\t";
+	}
+
+# MIME_is_tspecial(): RFC 2045 tspecials。注意反引号、花括号、+、-、. 等
+# 不是 tspecial，仍然属于 token。
+function mime_is_tspecial(ch: string): bool
+	{
+	return ch == "(" || ch == ")" || ch == "<" || ch == ">" || ch == "@" ||
+	       ch == "," || ch == ";" || ch == ":" || ch == "\\" || ch == "\"" ||
+	       ch == "/" || ch == "[" || ch == "]" || ch == "?" || ch == "=";
+	}
+
+# MIME_is_token_char(): 可打印 ASCII 33..126 且非 tspecial。
+function mime_is_token_char(ch: string): bool
+	{
+	return ch >= "!" && ch <= "~" && ! mime_is_tspecial(ch);
+	}
+
+# MIME_skip_comments(): 从 value[start] 的 '(' 开始，返回注释结束后的下标。
+# 括号可嵌套；反斜杠跳过下一个字节；未闭合注释返回 |value|。
+function mime_skip_comments(value: string, start: count): count
+	{
+	local end = |value|;
+	if ( start >= end || value[start] != "(" )
+		return start;
+
+	local par = 0;
+	local i = start;
+	while ( i < end )
+		{
+		local ch = value[i];
+		if ( ch == "(" )
+			par += 1;
+		else if ( ch == ")" )
+			{
+			par -= 1;
+			if ( par == 0 )
+				return i + 1;
+			}
+		else if ( ch == "\\" )
+			# 跳过被转义的字节；循环末尾的 i += 1 再移到它的下一个字节。
+			i += 1;
+
+		i += 1;
+		}
+	return end;
+	}
+
+# MIME_skip_lws_comments(): 跳过 LWS 与注释；遇到其他字节返回其下标。
+function mime_skip_lws_comments(value: string, start: count): count
+	{
+	local end = |value|;
+	local i = start;
+	while ( i < end )
+		{
+		if ( mime_is_lws(value[i]) )
+			i += 1;
+		else if ( value[i] == "(" )
+			i = mime_skip_comments(value, i);
+		else
+			return i;
+		}
+	return end;
+	}
+
+# MIME_get_token(): 返回第一个 token；无 token 时返回 ""（token 长度必 > 0）。
+function mime_first_token(value: string): string
+	{
+	local end = |value|;
+	local i = mime_skip_lws_comments(value, 0);
+	while ( i < end )
+		{
+		if ( mime_is_token_char(value[i]) )
+			{
+			local j = i + 1;
+			while ( j < end && mime_is_token_char(value[j]) )
+				j += 1;
+			return sub_bytes(value, i + 1, j - i);
+			}
+
+		local skipped = mime_skip_lws_comments(value, i);
+		i = ( skipped > i ) ? skipped : i + 1;
+		}
+	return "";
+	}
+
+# std::from_chars<int64_t> 语义的十进制前缀解析。溢出/无数字/非十进制前缀
+# 返回 ok=false；负号单独记录，由调用方决定（CL 拒绝负值，Content-Range
+# 也拒绝负值）。负向 INT64_MIN 的绝对值会在这里被判为溢出，但所有调用方
+# 都不接受负值，最终行为仍与 Zeek 的 n>=0 检查一致。
+function mime_parse_int64(tok: string): AtoiInt64
+	{
+	local out: AtoiInt64;
+	local end = |tok|;
+	if ( end == 0 )
+		return out;
+
+	local i: count = 0;
+	local neg = F;
+	if ( tok[0] == "-" )
+		{
+		neg = T;
+		i = 1;
+		if ( i >= end )
+			return out;
+		}
+	if ( tok[i] < "0" || tok[i] > "9" )
+		# std::from_chars 不接受 '+' 或其他前缀。
+		return out;
+
+	local acc: count = 0;
+	while ( i < end )
+		{
+		local ch = tok[i];
+		if ( ch < "0" || ch > "9" )
+			# from_chars 在第一个非数字处成功停止，只取数字前缀。
+			break;
+
+		local d = to_count(ch);
+		if ( acc > (mime_int64_max - d) / 10 )
+			# result_out_of_range：整个 atoi_n 失败。
+			return out;
+		acc = acc * 10 + d;
+		i += 1;
+		}
+	out$ok = T;
+	out$value = acc;
+	# std::from_chars 把 "-0" 解析成 0，HTTP.cc 的 n>=0 与 Content-Range 的
+	# f<0 检查都不会把它当负值。
+	out$negative = neg && acc != 0;
+	return out;
+	}
+
+# util::atoi_n<int64_t>() + HTTP.cc 的 n >= 0 检查，归一为 count 返回值：
+# 失败（invalid_argument/result_out_of_range）与负值最终都是 content_length=0。
+function mime_atoi_n_int64(tok: string): count
+	{
+	local parsed = mime_parse_int64(tok);
+	if ( ! parsed$ok || parsed$negative )
+		return 0;
+	return parsed$value;
+	}
+
+# MIME_get_token() 之后的剩余字符串（MIME_Header::get_value_after_token）。
+function mime_after_first_token(value: string): string
+	{
+	local end = |value|;
+	local i = mime_skip_lws_comments(value, 0);
+	while ( i < end )
+		{
+		if ( mime_is_token_char(value[i]) )
+			{
+			local j = i + 1;
+			while ( j < end && mime_is_token_char(value[j]) )
+				j += 1;
+			return sub_bytes(value, j + 1, end - j);
+			}
+
+		local skipped = mime_skip_lws_comments(value, i);
+		i = ( skipped > i ) ? skipped : i + 1;
+		}
+	return "";
+	}
+
+# HTTP.cc 206 Content-Range: bytes first-last/instance。返回可用的
+# range_length=last-first+1；范围本身非法时 valid=false 且 invalid=true；
+# range 可用但 instance 非法（含负值/空值）时 valid=true、invalid=true，
+# 保留 range 长度但让调用方置 framing_unverified。instance="*" 合法。
+# 注意：负 instance（如 /-1）在 Zeek 中 atoi_n 成功且不会 weird；这里为了
+# 保守 framing 证据把它标为 invalid，严于 Zeek 9.0.2。
+function parse_content_range_length(value: string): ContentRangeParse
+	{
+	local out: ContentRangeParse;
+	# HTTP.cc 用 std::string 精确比较 byte unit，大小写敏感。
+	if ( mime_first_token(value) != "bytes" )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	# HTTP.cc 只删除空格，不删除 tab。
+	local rest = gsub(mime_after_first_token(value), / /, "");
+	local slash = split_string1(rest, /\//);
+	if ( |slash| < 2 )
+		{
+		out$invalid = T;
+		return out;
+		}
+	local spec = slash[0];
+	local instance = slash[1];
+	local dash = split_string1(spec, /-/);
+	if ( |dash| < 2 )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	local first = mime_parse_int64(dash[0]);
+	local last = mime_parse_int64(dash[1]);
+	if ( ! first$ok || ! last$ok || first$negative || last$negative ||
+	     last$value < first$value )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	# HTTP.cc: (last-first) > INT64_MAX-1 视为 overflow（保证 +1 安全）。
+	local span = last$value - first$value;
+	if ( span > mime_int64_max - 1 )
+		{
+		out$invalid = T;
+		return out;
+		}
+
+	out$valid = T;
+	out$length = span + 1;
+
+	if ( instance != "*" )
+		{
+		local inst = mime_parse_int64(instance);
+		# 负 instance 在 Zeek 中不触发 weird；这里仍标 invalid（严于 Zeek）。
+		if ( ! inst$ok || inst$negative )
+			out$invalid = T;
+		}
+	return out;
+	}
+
+function has_decoding_ce_value(value: string): bool
+	{
+	# HTTP.cc 只比较 get_value_token() 的第一个 token（istrequal 大小写不敏感）。
+	local enc = to_lower(mime_first_token(value));
+	return enc == "gzip" || enc == "x-gzip" || enc == "deflate";
+	}
+
+function parse_content_length(value: string): count
+	{
+	# 调用方必须先用 is_content_length_value() 过滤“无 token”的情况：
+	# HTTP.cc 对无 token 的 CL 头不更新 content_length（空 token 不更新）。
+	# 非空 token 的 atoi_n 失败/负值/溢出归一为 0。
+	local tok = mime_first_token(value);
+	if ( tok == "" )
+		return 0;
+	return mime_atoi_n_int64(tok);
+	}
+
+function is_content_length_value(value: string): bool
+	{
+	# 只有 MIME token 存在才进入 HTTP.cc 的 CL 更新分支。
+	return mime_first_token(value) != "";
+	}
+
 function method_expects_body(method: string): bool
 	{
 	# Conservative P0 set; even a zero-length POST/PUT/PATCH/DELETE can carry
@@ -780,7 +1160,8 @@ function has_positive_content_length(vals: vector of string): bool
 	{
 	for ( i in vals )
 		{
-		if ( vals[i] == /[0-9]+/ && to_count(vals[i]) > 0 )
+		local tok = mime_first_token(vals[i]);
+		if ( tok != "" && mime_atoi_n_int64(tok) > 0 )
 			return T;
 		}
 	return F;
@@ -792,24 +1173,62 @@ function dir_no_body(rec: HTTP::Info, is_orig: bool): bool
 		return F;
 	if ( ! rec?$status_code )
 		return F;
-	if ( rec$status_code == 101 || rec$status_code == 204 ||
+	# Zeek 9.0.2 HTTP_Analyzer::ExpectReplyMessageBody(): HEAD, all 1xx,
+	# 204 and 304 have no message body.  205 is NOT in that set; it must go
+	# through normal body/framing evaluation.
+	if ( is_1xx(rec$status_code) || rec$status_code == 204 ||
 	     rec$status_code == 304 )
 		return T;
-	if ( rec?$method && rec$method == "HEAD" )
+	if ( rec?$method && to_lower(rec$method) == "head" )
+		return T;
+	# RFC 9110 §9.3.6: a 2xx response to CONNECT establishes a tunnel and
+	# carries no HTTP message body; tunnel bytes are not HTTP body.  Zeek's
+	# ExpectReplyMessageBody() does not encode this transport-level switch,
+	# so this is an intentional RFC-level override (not analyzer parity).
+	if ( rec?$method && to_lower(rec$method) == "connect" &&
+	     rec$status_code >= 200 && rec$status_code < 300 )
 		return T;
 	return F;
 	}
 
 function declared_content_length(d: DirState): count
 	{
+	# Prefer uncapped analyzer-equivalent evidence: a CL token and/or 206
+	# Content-Range already folded into eff_len.
+	if ( d$eff_seen )
+		return d$eff_len;
+
 	local out = 0;
 	for ( i in hdr_vals(d, "CONTENT-LENGTH") )
 		{
-		local v = hdr_vals(d, "CONTENT-LENGTH")[i];
-		if ( v == /[0-9]+/ && to_count(v) > 0 )
-			out = to_count(v);
+		local v = parse_content_length(hdr_vals(d, "CONTENT-LENGTH")[i]);
+		if ( v > 0 )
+			out = v;
 		}
 	return out;
+	}
+
+## P2-15: a valid 206 range combined with the last non-empty CL being invalid
+## makes HTTP.cc's effective length header-order dependent.  Treat framing as
+## unverified instead of letting ext/body_meta disagree.
+function dir_content_range_ambiguous(d: DirState): bool
+	{
+	return d$cr_valid && d$cl_last_bad;
+	}
+
+function has_decoding_content_encoding(d: DirState): bool
+	{
+	# http_message_stat.body_length is decoded for gzip/deflate; it cannot be
+	# compared with wire Content-Length. br/identity are delivered as-is.
+	if ( d$ce_decoding_seen )
+		return T;
+
+	for ( i in hdr_vals(d, "CONTENT-ENCODING") )
+		{
+		if ( has_decoding_ce_value(hdr_vals(d, "CONTENT-ENCODING")[i]) )
+			return T;
+		}
+	return F;
 	}
 
 function dir_declared_short(rec: HTTP::Info, d: DirState, is_orig: bool): bool
@@ -818,34 +1237,70 @@ function dir_declared_short(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 	# declared body was short or absent. Do not trust stat alone for CL>0.
 	if ( dir_no_body(rec, is_orig) )
 		return F;
+	# A malformed 206 Content-Range is a framing-unverified condition; do not
+	# derive a possibly false short/complete verdict from it.
+	if ( d$cr_invalid )
+		return F;
+	if ( dir_content_range_ambiguous(d) )
+		return F;
 
 	local cl = declared_content_length(d);
 	if ( cl == 0 )
+		return F;
+	# Do not publish a snapshot-based short verdict before the direction is done;
+	# early 413 ext rows would otherwise permanently say short even if the body
+	# arrives later. Early uncertainty is expressed by body_incomplete/partial.
+	if ( ! d$body_done )
+		return F;
+	# gzip/deflate decode length cannot prove a CL short body; use
+	# framing_unverified instead of a potentially false declared_short.
+	if ( has_decoding_content_encoding(d) )
+		return F;
+	# CL alongside TE is not a reliable short-body signal (chunked framing owns
+	# the body); leave it to framing_unverified.
+	if ( has_te(d) )
 		return F;
 	if ( ! d$body_seen )
 		return T;
 	if ( d?$body_len && d$body_len == 0 )
 		return T;
-	# Decoded length is not comparable to wire CL when content is transformed.
-	if ( ! has_hdr(d, "CONTENT-ENCODING") &&
-	     ! has_hdr(d, "TRANSFER-ENCODING") &&
+	# Decoded length is not comparable to wire CL for gzip/deflate; those are
+	# handled as framing_unverified. br/identity/unknown are delivered as-is.
+	if ( ! has_te(d) &&
 	     d?$body_len && d$body_len < cl )
+		return T;
+	return F;
+	}
+
+function dir_body_partial(rec: HTTP::Info, d: DirState, is_orig: bool): bool
+	{
+	if ( ! d$body_seen )
+		return F;
+	if ( ! d$body_done )
+		return T;
+	if ( d?$interrupted && d$interrupted )
+		return T;
+	if ( d?$content_gap && d$content_gap > 0 )
+		return T;
+	if ( dir_declared_short(rec, d, is_orig) )
 		return T;
 	return F;
 	}
 
 function dir_expects_body(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 	{
+	# dir_no_body() already covers HEAD/all 1xx/204/304 (and the CONNECT 2xx
+	# RFC override).
 	if ( dir_no_body(rec, is_orig) )
-		return F;
-	if ( ! is_orig && rec?$status_code && is_1xx(rec$status_code) )
 		return F;
 
 	if ( d$body_seen )
 		return T;
+	if ( d$eff_seen && d$eff_len > 0 )
+		return T;
 	if ( has_positive_content_length(hdr_vals(d, "CONTENT-LENGTH")) )
 		return T;
-	if ( has_hdr(d, "TRANSFER-ENCODING") )
+	if ( has_te(d) )
 		return T;
 
 	if ( is_orig )
@@ -872,7 +1327,13 @@ function dir_body_complete(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 			return T;
 		if ( dir_declared_short(rec, d, is_orig) )
 			return F;
-		if ( has_hdr(d, "TRANSFER-ENCODING") )
+		if ( d$cr_invalid )
+			return F;
+		if ( dir_content_range_ambiguous(d) )
+			return F;
+		if ( has_decoding_content_encoding(d) )
+			return F;
+		if ( has_te(d) )
 			return F;
 		return d$body_complete;
 		}
@@ -886,16 +1347,25 @@ function dir_body_complete(rec: HTTP::Info, d: DirState, is_orig: bool): bool
 		{
 		if ( ! rec?$status_code )
 			return F;
+		# 100/103 do not belong to the final transaction body; 101 is the
+		# final Upgrade response and remains no-body via dir_no_body().
+		if ( is_1xx(rec$status_code) && rec$status_code != 101 )
+			return F;
 		if ( dir_no_body(rec, is_orig) )
 			return T;
-		# 100/103 do not belong to the final transaction body.
-		if ( is_1xx(rec$status_code) )
-			return F;
 		}
 
 	if ( dir_declared_short(rec, d, is_orig) )
 		return F;
-	if ( has_hdr(d, "TRANSFER-ENCODING") )
+	if ( d$cr_invalid )
+		return F;
+	if ( dir_content_range_ambiguous(d) )
+		return F;
+	if ( has_decoding_content_encoding(d) )
+		return F;
+	if ( has_te(d) )
+		return F;
+	if ( is_orig && ! d$headers_done && ! d$body_done )
 		return F;
 	if ( d$body_seen || dir_expects_body(rec, d, is_orig) )
 		return F;
@@ -1468,30 +1938,35 @@ function prepare_l1(rec: HTTP::Info, st: TxnState)
 
 	if ( has_hdr(req, "CONTENT-TYPE") )
 		rec$content_type_req = first_hdr(req, "CONTENT-TYPE");
-	if ( has_hdr(req, "TRANSFER-ENCODING") )
+	if ( req?$te_first )
+		rec$transfer_encoding_req = req$te_first;
+	else if ( has_te(req) && first_hdr(req, "TRANSFER-ENCODING") != "" )
 		rec$transfer_encoding_req = first_hdr(req, "TRANSFER-ENCODING");
-	if ( has_hdr(req, "CONTENT-ENCODING") )
+	if ( req?$ce_first )
+		rec$content_encoding_req = req$ce_first;
+	else if ( has_hdr(req, "CONTENT-ENCODING") )
 		rec$content_encoding_req = first_hdr(req, "CONTENT-ENCODING");
 
 	if ( has_hdr(resp, "CONTENT-TYPE") )
 		rec$content_type_resp = first_hdr(resp, "CONTENT-TYPE");
-	if ( has_hdr(resp, "CONTENT-ENCODING") )
+	if ( resp?$ce_first )
+		rec$content_encoding_resp = resp$ce_first;
+	else if ( has_hdr(resp, "CONTENT-ENCODING") )
 		rec$content_encoding_resp = first_hdr(resp, "CONTENT-ENCODING");
 	if ( has_hdr(resp, "LOCATION") )
 		rec$location = first_hdr(resp, "LOCATION");
 	if ( has_hdr(resp, "SERVER") )
 		rec$server_header = first_hdr(resp, "SERVER");
 
-	# 重复 Content-Length 在分析器里是后值覆盖；L1 单值字段跟随该语义。
-	local clv = hdr_vals(req, "CONTENT-LENGTH");
-	for ( i in clv )
-		if ( clv[i] == /[0-9]+/ )
-			rec$content_length_req = to_count(clv[i]);
-
-	local clvr = hdr_vals(resp, "CONTENT-LENGTH");
-	for ( i in clvr )
-		if ( clvr[i] == /[0-9]+/ )
-			rec$content_length_resp = to_count(clvr[i]);
+	# L1 content_length_* 是原始 CL：最后一条带非空 MIME token 的 CL 头（每条
+	# 取 MIME 首 token 的值）；非空非法/负值置 0；空/无 token CL 不落盘（无 CL
+	# 时字段缺失）；206 Content-Range 不参与。206 的有效长度只在 ext 的
+	# *_body_len_declared/*_body_len_wire。cl_seen=false 时没有可落盘的原始
+	# CL token，hdr_values 回退不可达，故不保留重复解析。
+	if ( req$cl_seen )
+		rec$content_length_req = req$cl_last;
+	if ( resp$cl_seen )
+		rec$content_length_resp = resp$cl_last;
 
 	if ( req?$sha256 )
 		rec$req_body_sha256 = req$sha256;
@@ -1598,8 +2073,8 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		e$resp_header_ms = interval_to_double(resp$headers_ts - st$resp_ts_final) * 1000.0;
 
 	# ---- 体积/完整性 ----
-	e$req_header_count = req$hdr_count;
-	e$resp_header_count = resp$hdr_count;
+	e$req_header_count = req$hdr_total;
+	e$resp_header_count = resp$hdr_total;
 	e$req_header_rows = req$hdr_written;
 	e$resp_header_rows = resp$hdr_written;
 	if ( req?$header_bytes )
@@ -1607,27 +2082,33 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 	if ( resp?$header_bytes )
 		e$resp_header_bytes = resp$header_bytes;
 
-	local clv = hdr_vals(req, "CONTENT-LENGTH");
-	for ( i in clv )
-		if ( clv[i] == /[0-9]+/ )
-			{
-			e$req_body_len_declared = to_count(clv[i]);
-			e$req_body_len_wire = to_count(clv[i]);
-			}
-	local clvr = hdr_vals(resp, "CONTENT-LENGTH");
-	for ( i in clvr )
-		if ( clvr[i] == /[0-9]+/ )
-			{
-			e$resp_body_len_declared = to_count(clvr[i]);
-			e$resp_body_len_wire = to_count(clvr[i]);
-			}
+	local req_cl_value = declared_content_length(req);
+	# P1-2: declared length exists only when the analyzer accepted a CL token
+	# (or a 206 Content-Range contributed an effective length).  Empty/no-token
+	# CL stays header-presence evidence, not a declared 0.
+	if ( req$eff_seen )
+		{
+		e$req_body_len_declared = req_cl_value;
+		# CL is not a trustworthy wire length when TE is also present.
+		if ( ! has_te(req) )
+			e$req_body_len_wire = req_cl_value;
+		}
+	local resp_cl_value = declared_content_length(resp);
+	if ( resp$eff_seen )
+		{
+		e$resp_body_len_declared = resp_cl_value;
+		if ( ! has_te(resp) )
+			e$resp_body_len_wire = resp_cl_value;
+		}
 
-	# 无 CL 且无 TE 时，交付长度可近似 wire；chunked/压缩不猜。
-	if ( ! has_hdr(req, "CONTENT-LENGTH") && ! has_hdr(req, "TRANSFER-ENCODING") &&
-	     req?$body_len )
+	# 没有任何 CL 头、且无 TE/解码 CE 时，交付长度才可近似 wire；压缩/分块
+	# 不猜。空 token 的 CL 仍算“存在 CL 头”：declared 由 eff_seen 守门（字段
+	# 缺失），这里也不能回退写 wire（cl_count 在 cap 前无条件计数）。
+	if ( ! req$eff_seen && req$cl_count == 0 && ! req$cr_seen &&
+	     ! has_te(req) && ! has_decoding_content_encoding(req) && req?$body_len )
 		e$req_body_len_wire = req$body_len;
-	if ( ! has_hdr(resp, "CONTENT-LENGTH") && ! has_hdr(resp, "TRANSFER-ENCODING") &&
-	     resp?$body_len )
+	if ( ! resp$eff_seen && resp$cl_count == 0 && ! resp$cr_seen &&
+	     ! has_te(resp) && ! has_decoding_content_encoding(resp) && resp?$body_len )
 		e$resp_body_len_wire = resp$body_len;
 
 	if ( req?$body_len )
@@ -1649,6 +2130,10 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 	# 每方向 body_complete 与 L1 使用同一 helper，避免 L1/EXT 口径分叉。
 	e$req_body_complete = dir_body_complete(rec, req, T);
 	e$resp_body_complete = dir_body_complete(rec, resp, F);
+	if ( rec?$req_body_sha256 )
+		e$req_body_sha256 = rec$req_body_sha256;
+	if ( rec?$resp_body_sha256 )
+		e$resp_body_sha256 = rec$resp_body_sha256;
 
 	e$req_headers_truncated = req$hdr_truncated || req$hdr_values_truncated;
 	e$resp_headers_truncated = resp$hdr_truncated || resp$hdr_values_truncated;
@@ -1766,8 +2251,8 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 	if ( |req_te| > 0 )
 		e$transfer_encoding_values = req_te;
 
-	local cl_te = |req_cl| > 0 && |req_te| > 0;
-	local dup_cl = |req_cl| > 1;
+	local cl_te = has_cl(req) && has_te(req);
+	local dup_cl = req$cl_count > 1;
 	e$cl_te_conflict = cl_te;
 	e$dup_content_length = dup_cl;
 
@@ -1853,9 +2338,15 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		e$www_authenticate = first_hdr(resp, "WWW-AUTHENTICATE");
 	if ( has_hdr(resp, "PROXY-AUTHENTICATE") )
 		e$proxy_authenticate = first_hdr(resp, "PROXY-AUTHENTICATE");
-	if ( has_hdr(resp, "CONTENT-ENCODING") )
+	# 与 L1 同口径：优先用 cap 之前记录的首值，避免第 9 个 CE/TE 或超长
+	# 值被 hdr_values 上限截断后 ext 与 http.log 不一致。
+	if ( resp?$ce_first )
+		e$resp_content_encoding = resp$ce_first;
+	else if ( has_hdr(resp, "CONTENT-ENCODING") )
 		e$resp_content_encoding = first_hdr(resp, "CONTENT-ENCODING");
-	if ( has_hdr(resp, "TRANSFER-ENCODING") )
+	if ( resp?$te_first )
+		e$resp_transfer_encoding = resp$te_first;
+	else if ( has_te(resp) && first_hdr(resp, "TRANSFER-ENCODING") != "" )
 		e$resp_transfer_encoding = first_hdr(resp, "TRANSFER-ENCODING");
 
 	# ---- 代理候选 ----
@@ -1938,18 +2429,35 @@ function build_ext(rec: HTTP::Info, st: TxnState): ExtInfo
 		add_flag(flags, "resp_body_incomplete");
 	# Hash/prefix may already contain a frozen partial body on early response;
 	# make that explicit even though the L1/ext body_complete flag is authoritative.
-	if ( req$body_seen && ! dir_body_complete(rec, req, T) )
+	if ( dir_body_partial(rec, req, T) )
 		add_flag(flags, "req_body_partial");
-	if ( resp$body_seen && ! dir_body_complete(rec, resp, F) )
+	if ( dir_body_partial(rec, resp, F) )
 		add_flag(flags, "resp_body_partial");
 	if ( dir_declared_short(rec, req, T) )
 		add_flag(flags, "req_body_declared_short");
 	if ( dir_declared_short(rec, resp, F) )
 		add_flag(flags, "resp_body_declared_short");
-	if ( has_hdr(req, "TRANSFER-ENCODING") )
+	if ( ! dir_no_body(rec, T) &&
+	     (has_te(req) || has_decoding_content_encoding(req)) )
 		add_flag(flags, "req_body_framing_unverified");
-	if ( has_hdr(resp, "TRANSFER-ENCODING") )
+	if ( ! dir_no_body(rec, F) &&
+	     (has_te(resp) || has_decoding_content_encoding(resp) ||
+	      resp$cr_invalid || dir_content_range_ambiguous(resp)) )
 		add_flag(flags, "resp_body_framing_unverified");
+	if ( resp$cr_mismatch )
+		add_flag(flags, "resp_content_range_mismatch");
+	if ( dir_content_range_ambiguous(resp) )
+		add_flag(flags, "resp_content_range_ambiguous");
+	# P1-2: framing evidence follows the analyzer's accepted CL token, not
+	# mere header presence.  An empty/no-token CL does not declare a length,
+	# so the body remains close-delimited evidence.  A valid 206 Content-Range
+	# supplies a length, so it is not close-delimited either.
+	if ( req$body_seen && ! req$cl_seen && ! has_te(req) &&
+	     ! has_decoding_content_encoding(req) )
+		add_flag(flags, "req_body_close_delimited");
+	if ( resp$body_seen && ! resp$cl_seen && ! resp$cr_valid &&
+	     ! has_te(resp) && ! has_decoding_content_encoding(resp) )
+		add_flag(flags, "resp_body_close_delimited");
 	if ( st$auth_present )
 		add_flag(flags, "auth_present");
 	if ( hdr_count(req, "COOKIE") > 0 )
@@ -2053,24 +2561,32 @@ event zeek_init() &priority=5
 		            $max_total_container_elements=512));
 	}
 
+event galaxy_http_sensor_id_missing()
+	{
+	# Reported outside zeek_init: Reporter::error during initialization is fatal,
+	# but HTTP logging must stay enabled with a deterministic empty sensor_id.
+	Reporter::error("GalaxyHTTP: GALAXY_SENSOR_ID is required; HTTP sensor_id is empty");
+	}
+
 event zeek_init() &priority=4
 	{
 	if ( sensor_id == "" )
 		{
-		local host = getenv("HOSTNAME");
-		if ( host != "" && Cluster::node != "" )
-			sensor_id = fmt("%s/%s", host, Cluster::node);
-		else if ( host != "" )
-			sensor_id = host;
-		else if ( Cluster::node != "" )
-			sensor_id = Cluster::node;
-		else
-			sensor_id = "unknown";
+		# Never derive tx_key from hostname/Cluster::node: container restarts
+		# would silently change the HTTP correlation key.  Keep the
+		# deterministic empty value for Flink filtering and report once after
+		# initialization.
+		schedule 0 sec { galaxy_http_sensor_id_missing() };
 		}
 
-	# tx_key 以 ':' 分隔，sensor_id 中不能出现冒号；环境变量误配时做确定性替换。
-	if ( /:/ in sensor_id )
+	# tx_key 以 ':' 分隔、body_id 以 '|' 分隔，sensor_id 中不能出现这两个字符；
+	# 环境变量误配时做确定性替换（与 galaxy-body.zeek 保持一致，避免两侧
+	# sensor_id 分叉）。
+	if ( /:/ in sensor_id || /\|/ in sensor_id )
+		{
 		sensor_id = gsub(sensor_id, /:/, "-");
+		sensor_id = gsub(sensor_id, /\|/, "-");
+		}
 	}
 
 event http_request(c: connection, method: string, original_URI: string,
@@ -2169,6 +2685,9 @@ event http_reply(c: connection, version: string, code: count, reason: string) &p
 		}
 
 	# 最终响应开始：清空 1xx 可能留下的响应侧累积状态（headers/body/hash）。
+	# server_header_names 由 header-names policy 声明，而本脚本必须先于
+	# header-names 加载以保持 L1 字段列序；该字段的 1xx 清理在
+	# galaxy-http-1xx.zeek（header-names 之后加载）中完成，避免“先用后声明”。
 	st$resp = DirState();
 	st$resp_ts_final = now;
 	if ( ! c$http?$resp_ts )
@@ -2186,13 +2705,15 @@ event http_begin_entity(c: connection, is_orig: bool) &priority=5
 	# 可能让 set_state 新建 phantom；resolve_entity_info 会迁移实体计数并
 	# 删除 phantom，且不会用 phantom 覆盖原方向缓存。
 	local info = resolve_entity_info(c, is_orig);
-	if ( ! is_phantom_info(info) )
+	if ( is_phantom_info(info) )
 		{
-		if ( is_orig )
-			c$galaxy_http_info_orig = info;
-		else
-			c$galaxy_http_info_resp = info;
+		drop_phantom_pending(c, info, is_orig);
+		return;
 		}
+	if ( is_orig )
+		c$galaxy_http_info_orig = info;
+	else
+		c$galaxy_http_info_resp = info;
 
 	ensure_info_state(info);
 	local d = dir_state_rec(info, is_orig);
@@ -2246,6 +2767,27 @@ event http_content_type(c: connection, is_orig: bool, ty: string, subty: string)
 		}
 	}
 
+# Resolve any phantom created by base main's priority=5 http_header set_state
+# BEFORE entities.zeek/header-names run at priority=3. This keeps
+# current_entity, mime_depth and header-name vectors on the original Info.
+event http_header(c: connection, is_orig: bool, original_name: string, name: string,
+                  value: string) &priority=4
+	{
+	if ( ! c?$http )
+		return;
+
+	local info = resolve_entity_info(c, is_orig);
+	if ( is_phantom_info(info) )
+		{
+		drop_phantom_pending(c, info, is_orig);
+		return;
+		}
+	if ( is_orig )
+		c$galaxy_http_info_orig = info;
+	else
+		c$galaxy_http_info_resp = info;
+	}
+
 event http_header(c: connection, is_orig: bool, original_name: string, name: string,
                   value: string) &priority=0
 	{
@@ -2290,6 +2832,96 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 		name_cut = T;
 		}
 
+	local phase = "initial";
+	if ( d$depth >= 2 )
+		phase = "part";
+	else if ( d$headers_done )
+		phase = "trailer";   # body 开始后再次出现的顶层头行动作为 trailer（启发式）
+
+	local top_initial = d$depth == 1 && phase == "initial";
+	# Record framing evidence before row/value caps so a 257th header or 9th
+	# CE/CL value cannot hide TE/CE/CL from body_complete.
+	if ( top_initial )
+		{
+		d$hdr_total += 1;
+		if ( uname == "TRANSFER-ENCODING" )
+			{
+			d$te_seen = T;
+			if ( ! d?$te_first )
+				d$te_first = value;
+			}
+		if ( uname == "CONTENT-ENCODING" )
+			{
+			if ( ! d?$ce_first )
+				d$ce_first = value;
+			if ( has_decoding_ce_value(value) )
+				d$ce_decoding_seen = T;
+			}
+		if ( uname == "CONTENT-LENGTH" )
+			{
+			# P1-1: count every CL header before the row/value caps, even when
+			# its value has no MIME token.  Duplicate CL is smuggling evidence
+			# regardless of whether the analyzer accepted a length.
+			d$cl_count += 1;
+			if ( is_content_length_value(value) )
+				{
+				local parsed = mime_parse_int64(mime_first_token(value));
+				d$cl_seen = T;
+				if ( parsed$ok && ! parsed$negative )
+					{
+					d$cl_last = parsed$value;
+					d$cl_last_bad = F;
+					d$eff_seen = T;
+					d$eff_len = d$cl_last;
+					# HTTP.cc: on a 206 after a valid Content-Range,
+					# content_length = max(CL, range_length); a differing
+					# raw CL raises HTTP_range_not_matching_len.
+					if ( d$cr_valid && d$cr_length != d$cl_last )
+						d$cr_mismatch = T;
+					if ( d$cr_valid && d$cr_length > d$eff_len )
+						d$eff_len = d$cr_length;
+					}
+				else
+					{
+					# HTTP.cc bad-CL branch: content_length=0; unlike the
+					# valid branch it does not re-apply the range maximum.
+					d$cl_last = 0;
+					d$cl_last_bad = T;
+					d$eff_seen = T;
+					d$eff_len = 0;
+					}
+				}
+			}
+		if ( ! is_orig && uname == "CONTENT-RANGE" &&
+		     info?$status_code && info$status_code == 206 )
+			{
+			d$cr_seen = T;
+			local cr = parse_content_range_length(value);
+			if ( cr$valid )
+				{
+				d$cr_valid = T;
+				d$cr_length = cr$length;
+				if ( d$eff_seen && d$eff_len > 0 )
+					{
+					# HTTP.cc raises HTTP_range_not_matching_len when the
+					# current effective content_length (raw CL or a prior
+					# range maximum) differs from this range_length.
+					if ( d$eff_len != cr$length )
+						d$cr_mismatch = T;
+					if ( cr$length > d$eff_len )
+						d$eff_len = cr$length;
+					}
+				else
+					{
+					d$eff_seen = T;
+					d$eff_len = cr$length;
+					}
+				}
+			if ( cr$invalid )
+				d$cr_invalid = T;
+			}
+		}
+
 	# 行数上限先于汇总：超过后不再处理头事件，避免异常超多头把 table 状态撑大。
 	# 已写的前 N 行保序/保重复；ext 中 headers_truncated 显式标记。
 	if ( d$hdr_written >= max_header_rows_per_dir )
@@ -2297,12 +2929,6 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 		d$hdr_truncated = T;
 		return;
 		}
-
-	local phase = "initial";
-	if ( d$depth >= 2 )
-		phase = "part";
-	else if ( d$headers_done )
-		phase = "trailer";   # body 开始后再次出现的顶层头行动作为 trailer（启发式）
 
 	if ( d$block_seq != seq || d$block_phase != phase )
 		{
@@ -2320,7 +2946,6 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 		dup = d$block_counts[uname] + 1;
 	d$block_counts[uname] = dup;
 
-	local top_initial = d$depth == 1 && phase == "initial";
 	if ( top_initial )
 		{
 		d$hdr_count += 1;
@@ -2378,6 +3003,7 @@ event http_header(c: connection, is_orig: bool, original_name: string, name: str
 
 	local h: HeaderInfo;
 	h$ts = network_time();
+	h$schema_version = schema_version;
 	h$uid = c$uid;
 	h$trans_depth = info$trans_depth;
 	h$tx_key = tx_key_for(info);

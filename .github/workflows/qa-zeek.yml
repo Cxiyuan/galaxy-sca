@@ -26,6 +26,9 @@ jobs:
       - name: Check Zeek configuration invariants
         run: .qa/zeek-static-contract.sh
 
+      - name: Check body plugin static contract
+        run: python3 -I sensor/docker/zeek/ci/body-plugin/check.py
+
   image-smoke:
     name: Zeek cluster and capture-loss smoke
     runs-on: ubuntu-latest
@@ -132,6 +135,112 @@ jobs:
           path: ${{ runner.temp }}/zeek-evidence
           if-no-files-found: ignore
 
+  framing:
+    name: Zeek 205/206/101 framing fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Zeek image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.image-artifact }}
+          path: ${{ runner.temp }}/zeek-artifact
+
+      - name: Load Zeek image
+        run: |
+          artifact_dir="$RUNNER_TEMP/zeek-artifact"
+          tar="$(find "$artifact_dir" -type f -name 'zeek-image.tar' | head -n 1)"
+          if [ -z "$tar" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no zeek-image.tar" >&2
+            find "$artifact_dir" -maxdepth 3 -type f -print >&2 || true
+            exit 1
+          fi
+          tag="$(find "$artifact_dir" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          if [ -z "$tag" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no image-tag.txt" >&2
+            exit 1
+          fi
+          expected="${{ inputs.image-tag }}"
+          if [ -n "$expected" ] && [ "$tag" != "$expected" ]; then
+            echo "ERROR: image-tag.txt contains '$tag', but the workflow input image-tag is '$expected'" >&2
+            exit 1
+          fi
+          docker load -i "$tar"
+          docker image inspect "$tag" >/dev/null
+          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Run Zeek HTTP framing fixture
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zeek-evidence"
+          sh sensor/docker/zeek/ci/framing/run.sh "$ZEEK_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/zeek-evidence/framing.log"
+          grep -Fq 'framing: passed' "$RUNNER_TEMP/zeek-evidence/framing.log"
+
+      - name: Upload Zeek framing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-zeek-framing-evidence
+          path: ${{ runner.temp }}/zeek-evidence
+          if-no-files-found: ignore
+
+  body-integration:
+    name: Zeek -> body UDS integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Zeek image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.image-artifact }}
+          path: ${{ runner.temp }}/zeek-artifact
+
+      - name: Load Zeek image
+        run: |
+          artifact_dir="$RUNNER_TEMP/zeek-artifact"
+          tar="$(find "$artifact_dir" -type f -name 'zeek-image.tar' | head -n 1)"
+          if [ -z "$tar" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no zeek-image.tar" >&2
+            find "$artifact_dir" -maxdepth 3 -type f -print >&2 || true
+            exit 1
+          fi
+          tag="$(find "$artifact_dir" -type f -name 'image-tag.txt' -exec cat {} \; | head -n 1)"
+          if [ -z "$tag" ]; then
+            echo "ERROR: artifact '${{ inputs.image-artifact }}' has no image-tag.txt" >&2
+            exit 1
+          fi
+          expected="${{ inputs.image-tag }}"
+          if [ -n "$expected" ] && [ "$tag" != "$expected" ]; then
+            echo "ERROR: image-tag.txt contains '$tag', but the workflow input image-tag is '$expected'" >&2
+            exit 1
+          fi
+          docker load -i "$tar"
+          docker image inspect "$tag" >/dev/null
+          echo "ZEEK_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Run Zeek -> body UDS integration
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zeek-evidence"
+          sh sensor/docker/zeek/ci/body-integration/run.sh "$ZEEK_TAG" \
+            2>&1 | tee "$RUNNER_TEMP/zeek-evidence/body-integration.log"
+          grep -Fq 'body-integration: passed' "$RUNNER_TEMP/zeek-evidence/body-integration.log"
+
+      - name: Upload body integration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-zeek-body-integration-evidence
+          path: ${{ runner.temp }}/zeek-evidence
+          if-no-files-found: ignore
+
   gate:
     name: Zeek QA gate
     if: always()
@@ -139,6 +248,8 @@ jobs:
       - static-contract
       - image-smoke
       - community-id
+      - framing
+      - body-integration
     runs-on: ubuntu-latest
     steps:
       - name: Check upstream results
